@@ -1,0 +1,15 @@
+.git
+.env
+.env.*
+snapshots
+certs
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+*.tar.gz
+*.token
+*.secret
+README.md
+skills

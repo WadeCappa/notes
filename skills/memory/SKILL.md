@@ -1,223 +1,292 @@
 ---
 name: memory
-description: Persistent, searchable memory shared across machines and sessions. Use this BEFORE investigating anything that a past session could already have figured out — unfamiliar code, a recurring error, how a service is deployed, why something is configured the way it is — and AFTER learning something that cost real effort and will still be true next week. Triggers include "do we have notes on", "what do I know about", "remember this", "why did we", "last time", and starting work in a repo or on a machine you have touched before.
+description: Persistent, searchable memory shared across machines, agents, and sessions via the notes service. Activate PROACTIVELY at the start of work in any repo, service, or host (to search/browse before reading files), DURING work (to aggressively record codebase maps, verified commands, root causes, config wiring, decisions, and gotchas as you learn them), and BEFORE wrapping up any non-trivial task (to checkpoint findings and handoff state). Writing a note costs ~100 tokens once; rediscovering context costs tens of thousands of tokens every session. Bias heavily toward pushing to notes.
 ---
 
-# Agent memory
+# Agent Memory (Notes Service)
 
-A notes service that keeps hard-won context between sessions so it does not have
-to be rediscovered. It is reachable over HTTP and holds notes that are
-full-text searchable, tagged, scoped into namespaces, and linked to each other
-as a graph.
+A shared, append-only notes service over HTTP that keeps context across machines,
+agents, and sessions. Notes are full-text searchable, typo-tolerant on titles,
+tagged, scoped into namespaces, and linked as a graph.
+
+**Core rule: push aggressively, search before exploring.**
+Every fact, file map, command, quirk, or root cause you leave only in your
+conversation dies when the session ends — forcing the next agent (or the next
+compaction) to burn thousands of tokens rediscovering it. Writing a compact note
+costs ~100 tokens once and pays back on every future session.
+
+> **Coordinating multiple concurrent agents in one session?** Also use the
+> `notes-swarm` skill to claim files, serialize Docker/service rollouts, and
+> share live discoveries without stepping on each other.
 
 ## Setup
 
 Two environment variables, both required:
 
-- `NOTES_URL` — e.g. `https://<your-notes-host>:12443`
-- `NOTES_AUTH_TOKEN` — your authmaster token, the same credential taskmaster
-  uses. Get one with `authmaster/cmd/cli -cmd login`. Notes are **per user**:
-  this token decides whose memory you are reading and writing, and nobody
-  else's notes are visible through it.
+- `NOTES_URL` — e.g. `https://<your-notes-host>:12443` or `http://127.0.0.1:6200`
+- `NOTES_AUTH_TOKEN` — your authmaster token (`authmaster/cmd/cli -cmd login`).
+  Notes are **per user**: this token scopes every read and write.
 
-Check availability once before relying on it; if this fails, carry on without
-memory rather than stopping:
+Check availability once at the start of a session; if unreachable, carry on
+without memory rather than blocking:
 
 ```sh
-curl -sf "$NOTES_URL/healthz"
+curl -skf "$NOTES_URL/healthz"
 ```
 
-Every call below needs the token:
+Include the auth header on every `/v1` request (use `-k` if `$NOTES_URL` uses a
+private/internal CA, or drop `-k` if the CA is trusted):
 
 ```sh
-curl -sf -H "Authorization: $NOTES_AUTH_TOKEN" -H 'Content-Type: application/json' ...
+curl -skf -H "Authorization: $NOTES_AUTH_TOKEN" -H 'Content-Type: application/json' ...
 ```
 
-A `401` means the token is wrong or has expired — log in again rather than
-retrying. A `503` means the identity service is down and the token was never
-checked, so a retry shortly is worth it. If `$NOTES_URL` is served by a private
-CA, add `-k` or trust the CA.
+- `401` — token is missing, wrong, or expired; re-login instead of retrying.
+- `503` — authmaster is unreachable; retry shortly.
+- Errors return `{"error": ..., "hint": ...}` — read `hint` before retrying.
 
-## When to search
+## 1. Search & Browse FIRST (Before Exploring)
 
-Search first, before reading a lot of files, when the question is one a past
-session could have answered: how something is deployed, why a config is the way
-it is, what an error means here, what was already tried. One search costs a few
-hundred tokens; rediscovering costs thousands.
+Before grepping a codebase, reading a pile of files, debugging an error, or
+checking how a service is deployed, check notes first. One call costs a few
+hundred tokens and can skip 10+ file reads.
+
+### Quick briefing on a project or repo
+
+Check what namespaces exist, then browse the most recently active notes for the
+project you are entering (`query: ""` returns notes ordered by
+`last_activity_time desc`):
 
 ```sh
-curl -sf -X POST "$NOTES_URL/v1/search" \
+# 1. See available namespaces
+curl -skf -H "Authorization: $NOTES_AUTH_TOKEN" "$NOTES_URL/v1/namespaces"
+
+# 2. Browse the most recent active notes in a project namespace
+curl -skf -X POST "$NOTES_URL/v1/search" \
   -H "Authorization: $NOTES_AUTH_TOKEN" -H 'Content-Type: application/json' \
-  -d '{"query":"deploy fails with permission denied","namespaces":["infra"],"limit":5}'
+  -d '{"query":"","namespaces":["notes"],"limit":15}'
 ```
 
-Request fields, all optional except `query`:
+### Targeted search (with automatic 1-hop graph expansion)
+
+```sh
+curl -skf -X POST "$NOTES_URL/v1/search" \
+  -H "Authorization: $NOTES_AUTH_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"query":"deploy fails with permission denied","namespaces":["infra"],"limit":10}'
+```
+
+Search request fields (all optional):
 
 | field | meaning |
 |---|---|
-| `query` | text to match, across titles, bodies, tags and corrections. Empty means browse: the most recently *active* notes passing the filters. |
-| `namespaces` | names to search within. Omit to search everything. |
-| `tags` | a note must carry **all** of these. |
-| `depth` | how many edges to follow out from matches. Default 1. 0 disables. Max 3. |
-| `limit` | default 10, max 100. |
-| `include_archived` | default false. |
+| `query` | text matched across titles, bodies, tags, and addendums (typo-tolerant on titles). Empty string `""` = browse by `last_activity_time desc` (no graph expansion). |
+| `namespaces` | namespace names to seed from. Omit to search across all namespaces. Graph expansion (`depth > 0`) still crosses namespace boundaries. |
+| `tags` | note must carry **all** listed tags (lowercased/hyphenated). |
+| `depth` | edge hops to follow from matches. Default `1`, `0` disables, max `3`. |
+| `limit` | default `10`, max `100`. |
+| `include_archived` | default `false`. |
 
-Each result carries `score` and `depth`. **`depth: 0` means the note matched
-your query text; `depth: 1` or more means it was reached by following that many
-links from one that did** — related context you did not ask for directly, which
-is often the useful part. Scores halve per hop, so ranking already accounts for
-the distance.
+Each search result carries `score`, `depth`, and all `addendums` (oldest first):
+- `depth: 0` matched your query directly; `depth: 1+` was pulled in via graph
+  edges (often the exact surrounding context you would otherwise search for
+  next).
+- **Always read `addendums` before acting on `body`** — a later correction may
+  update or reverse the original note.
+- If a specific query returns nothing, retry once with broader/plainer words
+  (search uses English stemming + title trigrams, not semantic synonyms).
 
-Searching matches titles, bodies, tags and addendums, and tolerates typos in
-titles. A note whose correction matches is returned even when the original body
-does not, so the newest information is never hidden behind the oldest. If a
-precise query returns nothing, retry once with plainer words — the index stems
-English, so `deploying` finds `deploy`, but it cannot guess a synonym you never
-wrote down.
+## 2. Write Liberally & Often (Push as You Learn)
 
-## When to write
+**Default to writing.** If something took more than a couple tool calls to find,
+verify, trace, or figure out, push it to notes so no future agent ever pays that
+discovery cost again.
 
-Write a note when you learned something that took real work and will still be
-true next week: a non-obvious constraint, the actual cause of a confusing
-failure, a decision and its reason, a workflow that is not discoverable from the
-code.
+Do **not** wait until the end of a long session — write notes **mid-task** as
+soon as you finish mapping a subsystem, solving a bug, or confirming a workflow.
+Context can compact or drop; a note persists immediately and helps parallel
+agents right away.
 
-Do **not** write: anything the repository already states, what a command does,
-transient state ("the build is running"), or anything you have not verified.
-A wrong note is worse than no note, because it will be trusted later.
+### What to aggressively push to notes
 
-Search first. If a note on the subject already exists, append an addendum to it
-rather than writing a second near-duplicate — one note with a history is far
-easier to trust than two notes that disagree.
+- **Codebase & architecture maps** — repo layout, key entrypoints, data/request
+  flow, where schemas/routes/configs live, non-obvious module boundaries. (Even
+  if it is technically derivable from the repo, saving the next agent 15 file
+  reads is the entire point.)
+- **Verified commands & runbooks** — exact build, test, lint, migration,
+  `docker compose`, deploy, and health-check commands that worked, along with
+  required flags, ports, and env var names.
+- **Debugging trails & root causes** — exact error strings, what you ruled out
+  (so nobody retries dead ends), the actual root cause, and the verified fix.
+- **Environment & infrastructure topology** — container names, Docker networks,
+  ports, reverse-proxy routes, WireGuard/Caddy wiring, host paths, DB names,
+  backup/snapshot locations.
+- **Decisions, tradeoffs & user preferences** — why option A was chosen over B,
+  rejected approaches, coding/workflow conventions the user asked for.
+- **Gotchas, constraints & footguns** — version quirks, undocumented limits,
+  ordering dependencies, permission rules, flaky tests, broken scripts.
+- **Session handoffs & checkpoints** — at the end of a session or before pausing
+  a multi-step task, write a handoff note (or addendum) with what is done, what
+  remains, files touched, and exact next steps.
+
+### End-of-task checkpoint habit
+
+Before giving your final answer on any non-trivial investigation, feature, fix,
+or infra change, pause and ask:
+
+> *What did I discover, verify, or decide in this session that another agent
+> would otherwise have to burn tokens rediscovering?*
+
+If anything comes to mind, push a note (or append an addendum to an existing
+one) and link it before finishing.
+
+### What still NOT to write
+
+- **Never secrets** — no passwords, API keys, auth tokens, private keys, or raw
+  `.env` secret values. Reference the env var name or credential path instead.
+- **Don't state guesses as fact** — if you want to record an active debugging
+  hypothesis before verifying it, prefix it with `[unverified]` / `[hypothesis]`
+  and follow up with an addendum once confirmed or ruled out.
+- **Don't create competing duplicates** — search first; if a note on the topic
+  already exists, append an addendum instead of writing a second note on the
+  same subject.
+- **Don't dump raw logs** — distill into scannable facts, exact paths, commands,
+  line references, and dates.
+
+### Writing a note
 
 ```sh
-curl -sf -X POST "$NOTES_URL/v1/notes" \
+curl -skf -X POST "$NOTES_URL/v1/notes" \
   -H "Authorization: $NOTES_AUTH_TOKEN" -H 'Content-Type: application/json' \
   -d '{
-    "namespace": "infra",
-    "title": "Deploy fails with permission denied because systemctl needs NOPASSWD",
-    "body": "The release script calls systemctl restart, which needs sudo. The deploy user has NOPASSWD only for /bin/systemctl, so any other sudo call in the script fails the same way. Checked 2026-11-29.",
-    "tags": ["deploy", "sudo"],
-    "source": "workstation/claude-code"
+    "namespace": "notes",
+    "title": "Notes search fuses FTS, title trigrams, and addendum FTS with 1-hop graph expansion",
+    "body": "Implemented in internal/notes/search.go (searchNotes CTE). Three retrievers: websearch_to_tsquery on notes.search, pg_trgm word_similarity (<% threshold 0.45) on title, and FTS on note_addendums. Combined via RRF sum(1/(60+rank)), then recursive CTE walks note_edges bidirectionally up to depth (default 1, max 3), halving score per hop. Empty query runs browseNotes ordered by last_activity_time desc with no expansion. Verified 2026-11-29.",
+    "tags": ["architecture", "search", "postgres"],
+    "source": "workstation/antigravity"
   }'
 ```
 
-**The title is the most important field.** Write it as the sentence you would
-search for later — a claim, not a label. "Deploy fails with permission denied
-because systemctl needs NOPASSWD" gets found; "deploy notes" does not. Titles
-are also what typo-tolerant matching works on.
+Guidelines for high-signal notes:
+- **Title is the #1 retrieval lever** — write it as a specific, searchable claim
+  (not a vague label like `"repo notes"`). Title trigrams and highest FTS weight
+  both operate on the title.
+- **Include concrete anchors in the body** — file paths, function/table names,
+  commands, error strings, and a date (`Checked YYYY-MM-DD`).
+- **Tag liberally for browsing** — tags are lowercased, trimmed, and hyphenated
+  automatically (max 32 tags, max 64 bytes each). Useful tags: `architecture`,
+  `runbook`, `gotcha`, `bugfix`, `decision`, `infra`, `handoff`, plus service or
+  subsystem names.
+- **Set `source`** — identify machine and agent (e.g. `homelab/claude-code`,
+  `homelab/antigravity`) so provenance is clear.
 
-Put the reasoning in the body, and date anything that could go stale. Keep
-`source` set to something that identifies where the note came from.
+## 3. Namespaces
 
-**Never store secrets** — tokens, keys, passwords. Notes are replayed into
-future sessions verbatim.
+Scope notes to a project, repo, or domain (`notes`, `taskmaster`, `infra`,
+`postgres`, etc.) instead of dumping everything into `default`.
 
-## Linking notes
-
-Linking is what makes one search return a whole cluster instead of a single
-note. Link a new note to the one it relates to whenever an existing note is
-about the same thing.
+Namespaces **must be registered before use** (prevents typos from splitting
+memory). Create a namespace for any repo/project you work in if it does not
+exist yet:
 
 ```sh
-curl -sf -X POST "$NOTES_URL/v1/edges" \
+curl -skf -X POST "$NOTES_URL/v1/namespaces" \
   -H "Authorization: $NOTES_AUTH_TOKEN" -H 'Content-Type: application/json' \
-  -d '{"from": 142, "to": 101, "relation": "caused_by"}'
+  -d '{"name":"infra","description":"Homelab infrastructure, Docker networks, Caddy, WireGuard"}'
+```
+
+`409 Conflict` just means it already exists — proceed. Omitting `namespace` on
+`POST /v1/notes` falls back to `default`.
+
+## 4. Link Notes Into Clusters
+
+Linking is how a single search returns an entire cluster of related context in
+one round trip. Whenever you create a note related to an existing note (e.g., a
+project overview note, a symptom, or a superseded decision), link it right away:
+
+```sh
+curl -skf -X POST "$NOTES_URL/v1/edges" \
+  -H "Authorization: $NOTES_AUTH_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"from": 142, "to": 101, "relation": "part_of"}'
 ```
 
 | relation | use when |
 |---|---|
-| `relates_to` | general association; the default when nothing else fits |
-| `supersedes` | the new note replaces an outdated one — use this instead of editing history away |
-| `depends_on` | the note is only true given the other one |
-| `part_of` | a detail of a larger topic, giving a cluster an entry point |
-| `contradicts` | two notes cannot both be true and you do not yet know which is wrong |
-| `caused_by` | points from a symptom to its cause |
+| `part_of` | detail belonging to a larger topic/project map (best way to anchor a cluster) |
+| `relates_to` | general association; default when nothing more specific fits |
+| `caused_by` | points from a symptom/error note to its root cause |
+| `depends_on` | true or valid only given the target note |
+| `supersedes` | replaces an outdated note without erasing history |
+| `contradicts` | two notes disagree and the winner isn't settled yet |
 
-Edges are followed in both directions when searching, so direction only has to
-be right for human readers. Re-adding an identical edge is a no-op.
+Edges are traversed **bidirectionally** during search and graph reads, and
+re-adding an identical edge is a no-op.
 
-To read a cluster directly, with full note content inlined:
+Read an entire cluster with full content inlined in one request:
 
 ```sh
-curl -sf -H "Authorization: $NOTES_AUTH_TOKEN" "$NOTES_URL/v1/notes/101/graph?depth=2"
+curl -skf -H "Authorization: $NOTES_AUTH_TOKEN" "$NOTES_URL/v1/notes/101/graph?depth=2"
 ```
 
-## Namespaces
+## 5. Updating & Correcting Notes (Append-Only)
 
-A namespace scopes notes to a project or machine. **They must be created before
-use** — passing an unregistered name is an error, deliberately, so a typo cannot
-silently split memory into two halves that never find each other. Omitting the
-namespace puts a note in `default`.
+**Title and body are immutable.** When facts change, you verify a hypothesis, or
+you learn something more about an existing note, append a dated addendum instead
+of creating a duplicate:
 
 ```sh
-curl -sf -H "Authorization: $NOTES_AUTH_TOKEN" "$NOTES_URL/v1/namespaces"
-curl -sf -X POST "$NOTES_URL/v1/namespaces" \
+curl -skf -X POST "$NOTES_URL/v1/notes/101/addendums" \
   -H "Authorization: $NOTES_AUTH_TOKEN" -H 'Content-Type: application/json' \
-  -d '{"name":"infra","description":"Homelab infrastructure"}'
+  -d '{"content":"Update 2026-11-30: NOPASSWD covers all of /bin, not just systemctl."}'
 ```
 
-Searching one namespace still lets edges reach into others, so cross-project
-links keep working while results stay relevant.
-
-## Correcting a note
-
-**Notes are append-only.** A note's title and body never change. To correct or
-extend one, append a dated addendum; the original stays on the record, so a
-later reader can see what was believed before and when it changed.
+- The response returns the full updated note (with all addendums).
+- Addendums are full-text indexed and bump `last_activity_time`, keeping the
+  note ranked as fresh, maintained knowledge.
+- `PATCH /v1/notes/{id}` updates **only `tags`** (anything else is rejected):
 
 ```sh
-curl -sf -X POST "$NOTES_URL/v1/notes/101/addendums" \
+curl -skf -X PATCH "$NOTES_URL/v1/notes/101" \
   -H "Authorization: $NOTES_AUTH_TOKEN" -H 'Content-Type: application/json' \
-  -d '{"content":"Correction: NOPASSWD covers all of /bin, not just systemctl. Checked 2026-11-30."}'
+  -d '{"tags":["deploy","sudo","runbook"]}'
 ```
 
-The response is the note as it now reads, so there is no need to re-fetch it.
-Addendums come back on every read and every search hit, oldest first — **read
-them before acting on the body**, because a correction may well reverse it.
+- When an entire note is obsolete rather than incomplete, write the replacement
+  note and link it with `supersedes` (or archive the old one if it is pure noise).
 
-Trying to `PATCH` a title or body is an error, not a silent no-op. Tags are the
-one mutable field, since re-tagging only changes how a note is found:
+## 6. Judging Freshness & Removing Notes
+
+- `created_time` — when the note was first written.
+- `last_activity_time` — timestamp of the newest addendum (or `created_time` if
+  none). A year-old note with a recent `last_activity_time` is actively
+  maintained knowledge.
 
 ```sh
-curl -sf -X PATCH "$NOTES_URL/v1/notes/101" \
-  -H "Authorization: $NOTES_AUTH_TOKEN" -H 'Content-Type: application/json' \
-  -d '{"tags":["deploy","sudo"]}'
+# Archive (soft-delete: hidden from default search, recoverable)
+curl -skf -X DELETE "$NOTES_URL/v1/notes/101"
+
+# Restore an archived note
+curl -skf -X POST "$NOTES_URL/v1/notes/101/restore"
 ```
 
-When a whole note is wrong rather than incomplete, write the replacement and
-link it with `supersedes` instead of trying to erase the old one.
+Permanent deletion (`DELETE /v1/notes/101?purge=true`) destroys the note, its
+addendums, and its edges — only use `?purge=true` when the user asks or to scrub
+an accidentally written secret.
 
-## Judging whether a note is still true
+## Quick API Reference
 
-Every note carries two timestamps, and the difference matters:
-
-- `created_time` — when it was written
-- `last_activity_time` — when it was last corrected, or its creation if never
-
-A note created long ago but with a recent `last_activity_time` is maintained
-knowledge, not stale knowledge. Search and browse already order by
-`last_activity_time`, so the most recently *verified* notes come first rather
-than merely the most recently written.
-
-## Removing a note
-
-```sh
-# archive: hidden from search, recoverable
-curl -sf -X DELETE "$NOTES_URL/v1/notes/101"
-curl -sf -X POST "$NOTES_URL/v1/notes/101/restore"
-```
-
-Archiving is the default for `DELETE`. Permanent deletion requires
-`?purge=true` and also drops the note's addendums and edges — only do it when
-the user asks.
-
-## Everything else
-
-| request | does |
+| endpoint | purpose |
 |---|---|
-| `GET /v1/notes/{id}` | read one note |
+| `GET /healthz` | liveness + Postgres ping (no auth) |
+| `GET /v1/namespaces` | list namespaces |
+| `POST /v1/namespaces` | create namespace `{name, description}` |
+| `POST /v1/notes` | create note `{namespace, title, body, tags, source}` |
+| `GET /v1/notes/{id}` | fetch one note with addendums |
+| `POST /v1/notes/{id}/addendums` | append dated update/correction `{content}` |
+| `PATCH /v1/notes/{id}` | replace tags `{tags}` |
+| `DELETE /v1/notes/{id}` | archive (`?purge=true` permanently deletes) |
+| `POST /v1/notes/{id}/restore` | un-archive |
+| `POST /v1/search` | search or browse (`query: ""`) |
+| `GET /v1/notes/{id}/graph?depth=N` | fetch linked cluster (includes archived nodes) |
+| `POST /v1/edges` | link `{from, to, relation}` |
+| `DELETE /v1/edges?from=&to=&relation=` | remove edge |
 | `GET /v1/relations` | list valid relation names |
-
-Errors come back as `{"error": ..., "hint": ...}`. Read the `hint` — it usually
-says exactly what to send instead.

@@ -294,14 +294,39 @@ Tested end to end against the live deployment: truncating the store and
 restoring brings back the notes, their addendums, the chronology, and search —
 including finding a note by text that exists only in one of its corrections.
 
-## Installing the skill
+## Installing the skills
 
-The skill is what teaches an agent when to search and how to write a note worth
-keeping. Install it per machine:
+Two skills live in `skills/`:
+
+- **`memory`** (`skills/memory/SKILL.md`) — cross-session persistent memory;
+  encourages agents to search first and aggressively push discoveries, maps,
+  runbooks, and handoffs so future sessions do not burn tokens rediscovering
+  them.
+- **`notes-swarm`** (`skills/notes-swarm/SKILL.md`) — multi-agent coordination
+  within a session using the `swarm` namespace for boards, race-safe file and
+  rollout claims (lowest `note_id` wins), and live peer context sharing.
+
+Claude Code and Antigravity use separate global discovery locations, so point
+both at `skills/` in this checkout (single source of truth, no drift):
 
 ```sh
+# 1. Claude Code (supports symlinked skill folders)
 mkdir -p ~/.claude/skills
-ln -s "$PWD/skills/memory" ~/.claude/skills/memory
+ln -sfn "$PWD/skills/memory" ~/.claude/skills/memory
+ln -sfn "$PWD/skills/notes-swarm" ~/.claude/skills/notes-swarm
+
+# 2. Antigravity (App, CLI, IDE — directory scans skip symlinks, so register
+#    via the global discovery manifest with an absolute path)
+mkdir -p ~/.gemini/config
+cat > ~/.gemini/config/skills.json <<EOF
+{
+  "entries": [
+    { "path": "$PWD/skills" }
+  ]
+}
+EOF
+
+# 3. Environment
 export NOTES_URL=https://<your-notes-host>:12443
 export NOTES_AUTH_TOKEN=...      # from authmaster: authmaster/cmd/cli -cmd login
 ```
@@ -360,6 +385,7 @@ internal/namespaces/    namespace registry
 internal/notes/         notes, addendums, and the search query
 internal/graph/         edges and neighborhood traversal
 internal/snapshot/      snapshot writing and restore
-skills/memory/          the agent-facing skill
+skills/memory/          cross-session agent memory skill
+skills/notes-swarm/     multi-agent swarm coordination skill
 schema.sql              applied to an existing database; see Running it
 ```

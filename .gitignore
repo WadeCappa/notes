@@ -1,3 +1,32 @@
+# Secrets & local environment
 .env
+.env.*
+!.env.example
+*.token
+*.secret
+operator-token*
+
+# Snapshots & backups
 /snapshots/
+notes-*.tar.gz
+
+# TLS certificates & private keys
 /certs/
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+
+# Local Go build & test artifacts
+/notes
+/build
+*.test
+*.out
+coverage.*
+
+# Editor & OS files
+.DS_Store
+*.swp
+*.swo
+*~
