@@ -1,0 +1,94 @@
+services:
+  notes:
+    build:
+      context: .
+      dockerfile: notes-dockerfile
+    # Run as the host user that owns ./snapshots, so snapshot files come out
+    # owned by you and can be copied to another disk without sudo. Override in
+    # .env if your uid/gid differ.
+    user: "${NOTES_UID:-1000}:${NOTES_GID:-100}"
+    # Both the identity service and (by default) Postgres live in other compose
+    # projects, reachable by service name on the shared network. default is
+    # still listed because naming any network replaces the implicit one, and the
+    # optional bundled Postgres below lives there.
+    networks:
+      - default
+      - homelab-internal
+    environment:
+      # Optional. Gates POST/GET /v1/snapshots, which read and write every
+      # user's notes at once and so cannot be reached with a user's token. Unset
+      # means those two routes are not served; scheduled snapshots still run.
+      - NOTES_OPERATOR_TOKEN=${NOTES_OPERATOR_TOKEN:-}
+      # Which Postgres to use. Set NOTES_POSTGRES_URL in .env to point at the
+      # shared instance in ~/repos/postgres (or any other Postgres); leave it
+      # unset when using the bundled-db profile below so the service falls back
+      # to the local throwaway Postgres.
+      #
+      # Passed as an environment variable rather than a --postgresUrl flag on
+      # purpose: `docker compose run notes --restore ...` replaces the command
+      # list, which would drop the flag and send a restore at the wrong database.
+      - NOTES_POSTGRES_URL=${NOTES_POSTGRES_URL:-}
+    ports:
+      # Bound to loopback by default. Caddy publishes it on the WireGuard
+      # address from outside this project, so the service is never reachable
+      # from the machine's public interfaces.
+      - "127.0.0.1:6200:6200"
+    volumes:
+      # Bind mount rather than a named volume so snapshots are visible on the
+      # host and can be copied to a second disk without entering the container.
+      - ./snapshots:/var/lib/notes/snapshots
+      # Certificates for serving HTTPS directly. See README; uncomment with the
+      # --tls-* flags below.
+      # - ./certs:/certs:ro
+    command:
+      - --snapshot-interval=6h
+      - --snapshot-retain=28
+      # Where tokens are resolved. Plaintext gRPC because the hop never leaves
+      # the docker bridge; pass --auth-conn-secure if it ever does.
+      - --auth-hostname=authmaster:50051
+      # Serve HTTPS directly instead of plain HTTP. Needed unless something
+      # else (Caddy, nginx) terminates TLS in front of this service.
+      # - --tls-cert-file=/certs/fullchain.pem
+      # - --tls-key-file=/certs/privkey.pem
+    # No healthcheck: the image is FROM scratch, so there is no curl or wget to
+    # probe GET /healthz with. Probe it from the host instead.
+    restart: unless-stopped
+
+  # A throwaway Postgres for running this service on its own, without the shared
+  # instance -- useful for development and for the test suite. It is behind a
+  # profile so it does NOT start by default: in normal use the database is
+  # ~/repos/postgres, which this project does not own.
+  #
+  #   docker compose --profile bundled-db up -d
+  #
+  # POSTGRES_DB matters: schema.sql no longer creates a database (so that it can
+  # be applied to one provisioned centrally), so initdb has to make it, and the
+  # init scripts then run inside it.
+  postgres:
+    profiles: ["bundled-db"]
+    build:
+      context: .
+      dockerfile: postgres-dockerfile
+    hostname: postgres
+    user: postgres
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -d notes_db"]
+      interval: 1s
+      timeout: 5s
+      retries: 30
+    environment:
+      - POSTGRES_PASSWORD=pass
+      - POSTGRES_USER=postgres
+      - POSTGRES_DB=notes_db
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    restart: unless-stopped
+volumes:
+  postgres_data:
+
+networks:
+  # Created outside this project:  docker network create homelab-internal
+  # authmaster and the shared Postgres attach to the same one, which is how
+  # `authmaster:50051` and `postgres-central:5432` resolve.
+  homelab-internal:
+    external: true

@@ -1,0 +1,88 @@
+package notes
+
+import (
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/WadeCappa/notes/internal/model"
+)
+
+type Note struct {
+	NoteId model.NoteId `json:"note_id"`
+	// Namespace is reported by name rather than id because that is what a
+	// caller passes back in, and what it can read without a second lookup.
+	Namespace   string            `json:"namespace"`
+	NamespaceId model.NamespaceId `json:"namespace_id"`
+	// Title and Body are immutable once written. A correction arrives as an
+	// Addendum so that what was believed when stays on the record.
+	Title  string   `json:"title"`
+	Body   string   `json:"body"`
+	Tags   []string `json:"tags"`
+	Source string   `json:"source"`
+	// CreatedTime is when the note was written; LastActivityTime is when its
+	// knowledge last changed, i.e. its newest addendum, or its creation if it
+	// has none. Read the pair together: a note written long ago but corrected
+	// recently is current knowledge, which CreatedTime alone would hide.
+	CreatedTime      time.Time `json:"created_time"`
+	LastActivityTime time.Time `json:"last_activity_time"`
+	// UpdatedTime moves only when tags or the archive flag change. It is not a
+	// signal about the note's content.
+	UpdatedTime time.Time `json:"updated_time"`
+	Archived    bool      `json:"archived"`
+	// Addendums are ordered oldest first, so the note reads as a dated thread.
+	// Always populated on a read, because a caller acting on the body without
+	// its corrections is acting on information the store knows is outdated.
+	Addendums []Addendum `json:"addendums"`
+}
+
+// Addendum is an append-only correction or addition to a note.
+type Addendum struct {
+	AddendumId  model.AddendumId `json:"addendum_id"`
+	Content     string           `json:"content"`
+	CreatedTime time.Time        `json:"created_time"`
+}
+
+// SearchResult is a note plus why it was returned. Depth 0 means the note
+// matched the query text itself; anything higher means it was reached by
+// following that many edges from a note that did.
+type SearchResult struct {
+	Note
+	Score float64 `json:"score"`
+	Depth int     `json:"depth"`
+}
+
+const (
+	MaxTitleBytes    = 512
+	MaxBodyBytes     = 256 << 10 // 256KiB
+	MaxAddendumBytes = 256 << 10
+	MaxTags          = 32
+	MaxTagBytes      = 64
+)
+
+// normalizeTags lowercases, trims, dedupes and sorts tags, and collapses inner
+// whitespace to a dash. The schema indexes tags with array_to_tsvector, which
+// takes each element as a verbatim lexeme with no case folding or tokenizing,
+// so "Deploy" and "deploy" would otherwise be different tags and a tag with a
+// space in it would be unmatchable by a normal word query.
+func normalizeTags(tags []string) []string {
+	if len(tags) == 0 {
+		return []string{}
+	}
+	seen := make(map[string]struct{}, len(tags))
+	normalized := make([]string, 0, len(tags))
+	for _, tag := range tags {
+		tag = strings.ToLower(strings.TrimSpace(tag))
+		if tag == "" {
+			continue
+		}
+		tag = strings.Join(strings.Fields(tag), "-")
+		if _, duplicate := seen[tag]; duplicate {
+			continue
+		}
+		seen[tag] = struct{}{}
+		normalized = append(normalized, tag)
+	}
+	sort.Strings(normalized)
+	return normalized
+}
