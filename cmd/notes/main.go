@@ -21,7 +21,6 @@ import (
 	"github.com/WadeCappa/notes/internal/notes"
 	"github.com/WadeCappa/notes/internal/snapshot"
 	"github.com/WadeCappa/notes/internal/store"
-	"github.com/jackc/pgx/v5"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
@@ -69,8 +68,14 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	pool, err := store.Open(ctx, *postgresUrl)
+	if err != nil {
+		log.Fatalf("opening postgres pool: %v", err)
+	}
+	defer pool.Close()
+
 	if *restorePath != "" {
-		if err := runRestore(ctx); err != nil {
+		if err := runRestore(ctx, pool); err != nil {
 			log.Fatalf("restore failed: %v", err)
 		}
 		return
@@ -81,32 +86,32 @@ func main() {
 		log.Fatalf("resolving operator token: %v", err)
 	}
 
-	if err := waitForPostgres(ctx); err != nil {
+	if err := waitForPostgres(ctx, pool); err != nil {
 		log.Fatalf("waiting for postgres: %v", err)
 	}
 
 	if err := withConnection(*authHostname, *authConnectionSecure, func(ac authmaster.AuthmasterClient) error {
-		return serveApi(ctx, auth.NewAuth(ac), operatorToken)
+		return serveApi(ctx, pool, auth.NewAuth(ac), operatorToken)
 	}); err != nil {
 		log.Fatalf("failed to connect to auth server: %v", err)
 	}
 }
 
-func serveApi(ctx context.Context, authenticator *auth.Auth, operatorToken string) error {
-	snapshotter := snapshot.NewSnapshotter(*postgresUrl, *snapshotDir, *snapshotRetain)
+func serveApi(ctx context.Context, pool *store.Pool, authenticator *auth.Auth, operatorToken string) error {
+	snapshotter := snapshot.NewSnapshotter(pool, *snapshotDir, *snapshotRetain)
 
 	// Everything under /v1 is scoped to the user authmaster resolves from the
 	// token. /healthz is left open so a load balancer or compose healthcheck
 	// doesn't need a credential.
 	api := http.NewServeMux()
-	namespaceData := namespaces.NewNamespaceData(*postgresUrl)
-	noteData := notes.NewNoteData(*postgresUrl)
+	namespaceData := namespaces.NewNamespaceData(pool)
+	noteData := notes.NewNoteData(pool)
 	namespaces.Routes(api, namespaceData)
 	notes.Routes(api, noteData, namespaceData)
-	graph.Routes(api, graph.NewEdgeData(*postgresUrl), noteData)
+	graph.Routes(api, graph.NewEdgeData(pool), noteData)
 
 	root := http.NewServeMux()
-	root.HandleFunc("GET /healthz", health)
+	root.HandleFunc("GET /healthz", health(pool))
 	root.Handle("/", httpx.RequireUser(authenticator, api))
 
 	// Snapshots cover every tenant at once, so they hang off the operator
@@ -236,12 +241,10 @@ func resolveOperatorToken() (string, error) {
 
 // waitForPostgres blocks until the database answers, so that starting
 // alongside its own Postgres doesn't need an external wait-for script.
-func waitForPostgres(ctx context.Context) error {
+func waitForPostgres(ctx context.Context, pool *store.Pool) error {
 	deadline := time.Now().Add(STARTUP_DB_TIMEOUT)
 	for attempt := 1; ; attempt++ {
-		err := store.Call(ctx, *postgresUrl, func(conn *pgx.Conn) error {
-			return conn.Ping(ctx)
-		})
+		err := pool.Ping(ctx)
 		if err == nil {
 			return nil
 		}
@@ -260,22 +263,22 @@ func waitForPostgres(ctx context.Context) error {
 	}
 }
 
-func health(w http.ResponseWriter, r *http.Request) {
-	if err := store.Call(r.Context(), *postgresUrl, func(conn *pgx.Conn) error {
-		return conn.Ping(r.Context())
-	}); err != nil {
-		log.Printf("health check: %v", err)
-		httpx.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "postgres unreachable"})
-		return
+func health(pool *store.Pool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if err := pool.Ping(r.Context()); err != nil {
+			log.Printf("health check: %v", err)
+			httpx.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "postgres unreachable"})
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-func runRestore(ctx context.Context) error {
-	if err := waitForPostgres(ctx); err != nil {
+func runRestore(ctx context.Context, pool *store.Pool) error {
+	if err := waitForPostgres(ctx, pool); err != nil {
 		return err
 	}
-	report, err := snapshot.Restore(ctx, *postgresUrl, *restorePath, *restoreReplace)
+	report, err := snapshot.Restore(ctx, pool, *restorePath, *restoreReplace)
 	if err != nil {
 		return err
 	}

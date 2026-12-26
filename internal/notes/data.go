@@ -61,12 +61,12 @@ func scanNote(row scanner) (Note, error) {
 }
 
 type NoteData struct {
-	psqlUrl string
+	pool *store.Pool
 }
 
-func NewNoteData(psqlUrl string) *NoteData {
+func NewNoteData(pool *store.Pool) *NoteData {
 	return &NoteData{
-		psqlUrl: psqlUrl,
+		pool: pool,
 	}
 }
 
@@ -82,7 +82,7 @@ func (n *NoteData) CreateNote(
 	tags []string,
 	source string,
 ) (newNoteId model.NoteId, err error) {
-	if err := store.Call(ctx, n.psqlUrl, func(conn *pgx.Conn) error {
+	if err := n.pool.Call(ctx, func(conn *pgx.Conn) error {
 		if err := conn.QueryRow(
 			ctx,
 			`insert into notes (user_id, namespace_id, title, body, tags, source)
@@ -106,7 +106,7 @@ func (n *NoteData) GetNote(
 	userId auth.UserId,
 	noteId model.NoteId,
 ) (Note, error) {
-	note, err := store.CallAndReturn(ctx, n.psqlUrl, func(conn *pgx.Conn) (Note, error) {
+	note, err := store.CallAndReturn(ctx, n.pool, func(conn *pgx.Conn) (Note, error) {
 		note, err := scanNote(conn.QueryRow(
 			ctx,
 			selectNote+` where n.note_id = $1 and n.user_id = $2`,
@@ -144,7 +144,7 @@ func (n *NoteData) GetNotes(
 	if len(noteIds) == 0 {
 		return nil, nil
 	}
-	byId, err := store.CallAndReturn(ctx, n.psqlUrl, func(conn *pgx.Conn) (map[model.NoteId]Note, error) {
+	byId, err := store.CallAndReturn(ctx, n.pool, func(conn *pgx.Conn) (map[model.NoteId]Note, error) {
 		rows, err := conn.Query(
 			ctx,
 			selectNote+` where n.note_id = any($1::bigint[]) and n.user_id = $2`,
@@ -242,7 +242,7 @@ func (n *NoteData) AddAddendum(
 	noteId model.NoteId,
 	content string,
 ) (Note, error) {
-	note, err := store.CallAndReturn(ctx, n.psqlUrl, func(conn *pgx.Conn) (Note, error) {
+	note, err := store.CallAndReturn(ctx, n.pool, func(conn *pgx.Conn) (Note, error) {
 		var note Note
 		// One transaction so the addendum and the note's last_activity_time
 		// cannot disagree, and so both share a single now().
@@ -316,7 +316,7 @@ func (n *NoteData) UpdateNote(
 		tags = &normalized
 	}
 
-	note, err := store.CallAndReturn(ctx, n.psqlUrl, func(conn *pgx.Conn) (Note, error) {
+	note, err := store.CallAndReturn(ctx, n.pool, func(conn *pgx.Conn) (Note, error) {
 		note, err := scanNote(conn.QueryRow(
 			ctx,
 			`with mutated as (
@@ -361,7 +361,7 @@ func (n *NoteData) SetArchived(
 	noteId model.NoteId,
 	archived bool,
 ) (Note, error) {
-	note, err := store.CallAndReturn(ctx, n.psqlUrl, func(conn *pgx.Conn) (Note, error) {
+	note, err := store.CallAndReturn(ctx, n.pool, func(conn *pgx.Conn) (Note, error) {
 		note, err := scanNote(conn.QueryRow(
 			ctx,
 			`with mutated as (
@@ -402,7 +402,7 @@ func (n *NoteData) PurgeNote(
 	userId auth.UserId,
 	noteId model.NoteId,
 ) error {
-	purged, err := store.CallAndReturn(ctx, n.psqlUrl, func(conn *pgx.Conn) (bool, error) {
+	purged, err := store.CallAndReturn(ctx, n.pool, func(conn *pgx.Conn) (bool, error) {
 		tag, err := conn.Exec(
 			ctx,
 			`delete from notes where note_id = $1 and user_id = $2`,

@@ -31,12 +31,12 @@ type NodeDepth struct {
 }
 
 type EdgeData struct {
-	psqlUrl string
+	pool *store.Pool
 }
 
-func NewEdgeData(psqlUrl string) *EdgeData {
+func NewEdgeData(pool *store.Pool) *EdgeData {
 	return &EdgeData{
-		psqlUrl: psqlUrl,
+		pool: pool,
 	}
 }
 
@@ -58,7 +58,7 @@ func (e *EdgeData) LinkNotes(
 	if srcNoteId == dstNoteId {
 		return httpx.BadRequest("a note cannot be linked to itself")
 	}
-	if err := store.Call(ctx, e.psqlUrl, func(conn *pgx.Conn) error {
+	if err := e.pool.Call(ctx, func(conn *pgx.Conn) error {
 		var owned int
 		if err := conn.QueryRow(
 			ctx,
@@ -94,7 +94,7 @@ func (e *EdgeData) UnlinkNotes(
 	dstNoteId model.NoteId,
 	relation model.Relation,
 ) error {
-	unlinked, err := store.CallAndReturn(ctx, e.psqlUrl, func(conn *pgx.Conn) (bool, error) {
+	unlinked, err := store.CallAndReturn(ctx, e.pool, func(conn *pgx.Conn) (bool, error) {
 		tag, err := conn.Exec(
 			ctx,
 			`delete from note_edges
@@ -160,7 +160,7 @@ func (e *EdgeData) GetNeighborhood(
 	var nodes []NodeDepth
 	var edges []Edge
 
-	if err := store.Call(ctx, e.psqlUrl, func(conn *pgx.Conn) error {
+	if err := e.pool.Call(ctx, func(conn *pgx.Conn) error {
 		var exists bool
 		if err := conn.QueryRow(
 			ctx,
