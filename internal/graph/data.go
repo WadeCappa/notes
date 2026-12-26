@@ -125,7 +125,7 @@ func (e *EdgeData) UnlinkNotes(
 // neighborhood can never reach into another tenant's store.
 const walkNeighborhood = `
 with recursive
-owned_edges as (
+owned_edges as not materialized (
 	select e.src_note_id as from_id, e.dst_note_id as to_id
 	from note_edges e
 	where exists (select 1 from notes s where s.note_id = e.src_note_id and s.user_id = $3::bigint)
@@ -137,17 +137,110 @@ walkable as (
 	select to_id, from_id from owned_edges
 ),
 walk as (
-	select $1::bigint as note_id, 0 as depth
+	select $1::bigint as note_id, 0 as depth, array[$1::bigint] as path
 	union all
-	select e.to_id, w.depth + 1
+	select e.to_id, w.depth + 1, w.path || e.to_id
 	from walk w
 	join walkable e on e.from_id = w.note_id
 	where w.depth < $2::int
+	  and not (e.to_id = any(w.path))
 )
 select note_id, min(depth) as depth
 from walk
 group by note_id
 order by depth, note_id`
+
+// GraphSummaryNode carries a note's metadata, body size, addendum count, and
+// traversal depth without transferring the note body or addendum rows.
+type GraphSummaryNode struct {
+	NoteId           model.NoteId      `json:"note_id"`
+	Namespace        string            `json:"namespace"`
+	NamespaceId      model.NamespaceId `json:"namespace_id"`
+	Title            string            `json:"title"`
+	Tags             []string          `json:"tags"`
+	Source           string            `json:"source"`
+	CreatedTime      time.Time         `json:"created_time"`
+	LastActivityTime time.Time         `json:"last_activity_time"`
+	UpdatedTime      time.Time         `json:"updated_time"`
+	Archived         bool              `json:"archived"`
+	AddendumCount    int               `json:"addendum_count"`
+	BodyBytes        int               `json:"body_bytes"`
+	Depth            int               `json:"depth"`
+}
+
+const selectNodeSummaries = `
+	select n.note_id, n.namespace_id, ns.name, n.title, n.tags, n.source,
+	       n.created_time, n.last_activity_time, n.updated_time,
+	       n.archived_time is not null,
+	       (select count(*) from note_addendums a where a.note_id = n.note_id and a.user_id = n.user_id),
+	       octet_length(n.body)
+	from notes n
+	join namespaces ns on ns.namespace_id = n.namespace_id
+	where n.note_id = any($1::bigint[]) and n.user_id = $2`
+
+// GetNodeSummaries loads metadata, addendum counts, and body byte lengths for
+// the given nodes in a single pooled query, preserving the order of nodes and
+// skipping any deleted or non-owned IDs.
+func (e *EdgeData) GetNodeSummaries(
+	ctx context.Context,
+	userId auth.UserId,
+	nodes []NodeDepth,
+) ([]GraphSummaryNode, error) {
+	if len(nodes) == 0 {
+		return []GraphSummaryNode{}, nil
+	}
+	noteIds := make([]model.NoteId, 0, len(nodes))
+	for _, node := range nodes {
+		noteIds = append(noteIds, node.NoteId)
+	}
+	byId, err := store.CallAndReturn(ctx, e.pool, func(conn *pgx.Conn) (map[model.NoteId]GraphSummaryNode, error) {
+		rows, err := conn.Query(ctx, selectNodeSummaries, noteIds, userId)
+		if err != nil {
+			return nil, fmt.Errorf("querying node summaries: %w", err)
+		}
+		defer rows.Close()
+		byId := make(map[model.NoteId]GraphSummaryNode, len(noteIds))
+		for rows.Next() {
+			var summary GraphSummaryNode
+			if err := rows.Scan(
+				&summary.NoteId,
+				&summary.NamespaceId,
+				&summary.Namespace,
+				&summary.Title,
+				&summary.Tags,
+				&summary.Source,
+				&summary.CreatedTime,
+				&summary.LastActivityTime,
+				&summary.UpdatedTime,
+				&summary.Archived,
+				&summary.AddendumCount,
+				&summary.BodyBytes,
+			); err != nil {
+				return nil, fmt.Errorf("scanning node summary: %w", err)
+			}
+			if summary.Tags == nil {
+				summary.Tags = []string{}
+			}
+			byId[summary.NoteId] = summary
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		return byId, nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("loading node summaries: %w", err)
+	}
+
+	result := make([]GraphSummaryNode, 0, len(nodes))
+	for _, node := range nodes {
+		if summary, ok := byId[node.NoteId]; ok {
+			summary.Depth = node.Depth
+			result = append(result, summary)
+		}
+	}
+	return result, nil
+}
 
 // GetNeighborhood returns the notes within depth hops of noteId and the edges
 // among exactly those notes.
