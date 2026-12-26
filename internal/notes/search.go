@@ -190,7 +190,7 @@ func (n *NoteData) Search(
 		tags = nil
 	}
 
-	results, err := store.CallAndReturn(ctx, n.psqlUrl, func(conn *pgx.Conn) ([]SearchResult, error) {
+	results, err := store.CallAndReturn(ctx, n.pool, func(conn *pgx.Conn) ([]SearchResult, error) {
 		var rows pgx.Rows
 		var err error
 		if query.Query == "" {

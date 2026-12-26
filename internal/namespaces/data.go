@@ -32,12 +32,12 @@ type Namespace struct {
 }
 
 type NamespaceData struct {
-	psqlUrl string
+	pool *store.Pool
 }
 
-func NewNamespaceData(psqlUrl string) *NamespaceData {
+func NewNamespaceData(pool *store.Pool) *NamespaceData {
 	return &NamespaceData{
-		psqlUrl: psqlUrl,
+		pool: pool,
 	}
 }
 
@@ -47,7 +47,7 @@ func (n *NamespaceData) CreateNamespace(
 	name string,
 	description string,
 ) (newNamespaceId model.NamespaceId, err error) {
-	if err := store.Call(ctx, n.psqlUrl, func(conn *pgx.Conn) error {
+	if err := n.pool.Call(ctx, func(conn *pgx.Conn) error {
 		if err := conn.QueryRow(
 			ctx,
 			`insert into namespaces (user_id, name, description) values ($1, $2, $3) returning namespace_id`,
@@ -73,7 +73,7 @@ func (n *NamespaceData) EnsureDefault(
 	ctx context.Context,
 	userId auth.UserId,
 ) (model.NamespaceId, error) {
-	namespaceId, err := store.CallAndReturn(ctx, n.psqlUrl, func(conn *pgx.Conn) (model.NamespaceId, error) {
+	namespaceId, err := store.CallAndReturn(ctx, n.pool, func(conn *pgx.Conn) (model.NamespaceId, error) {
 		var namespaceId model.NamespaceId
 		// `do update` rather than `do nothing` because only the former returns
 		// the conflicting row, which is what two concurrent first writes need:
@@ -98,7 +98,7 @@ func (n *NamespaceData) GetNamespaces(
 	userId auth.UserId,
 ) ([]Namespace, error) {
 	var result []Namespace
-	if err := store.Call(ctx, n.psqlUrl, func(conn *pgx.Conn) error {
+	if err := n.pool.Call(ctx, func(conn *pgx.Conn) error {
 		rows, err := conn.Query(
 			ctx,
 			`select namespace_id, name, description, created_time
@@ -156,7 +156,7 @@ func (n *NamespaceData) ResolveNames(
 	if len(names) == 0 {
 		return nil, nil
 	}
-	found, err := store.CallAndReturn(ctx, n.psqlUrl, func(conn *pgx.Conn) (map[string]model.NamespaceId, error) {
+	found, err := store.CallAndReturn(ctx, n.pool, func(conn *pgx.Conn) (map[string]model.NamespaceId, error) {
 		rows, err := conn.Query(
 			ctx,
 			`select name, namespace_id from namespaces
