@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -288,6 +289,91 @@ func TestSearchResultMarshalJSON(t *testing.T) {
 			t.Errorf("depth = %d, want 1", got)
 		}
 	})
+	t.Run("nil tags serialize as empty array in full and summary views", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			omitContent bool
+		}{
+			{name: "full", omitContent: false},
+			{name: "summary", omitContent: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				res := SearchResult{
+					Note: Note{
+						NoteId:           204,
+						Namespace:        "infra",
+						NamespaceId:      11,
+						Title:            "No tags",
+						Body:             "body",
+						Tags:             nil,
+						CreatedTime:      now,
+						LastActivityTime: now,
+						UpdatedTime:      now,
+					},
+					omitContent: tc.omitContent,
+				}
+				raw, err := json.Marshal(res)
+				if err != nil {
+					t.Fatalf("json.Marshal failed: %v", err)
+				}
+				var m map[string]any
+				if err := json.Unmarshal(raw, &m); err != nil {
+					t.Fatalf("json.Unmarshal failed: %v", err)
+				}
+				tags, ok := m["tags"].([]any)
+				if !ok || len(tags) != 0 {
+					t.Errorf("tags = %#v (ok=%v), want []", m["tags"], ok)
+				}
+			})
+		}
+	})
+}
+
+func TestNormalizeSearchQuery(t *testing.T) {
+	t.Run("trims whitespace and collapses whitespace-only query to browse", func(t *testing.T) {
+		got := normalizeSearchQuery(SearchQuery{
+			Query:               "   \t\n  ",
+			NamespaceIds:        []model.NamespaceId{},
+			ExcludeNamespaceIds: []model.NamespaceId{},
+			Tags:                []string{"  ", ""},
+		})
+		if got.Query != "" {
+			t.Errorf("Query = %q, want empty", got.Query)
+		}
+		if got.Limit != DefaultLimit {
+			t.Errorf("Limit = %d, want %d", got.Limit, DefaultLimit)
+		}
+		if got.View != ViewFull {
+			t.Errorf("View = %q, want %q", got.View, ViewFull)
+		}
+		if got.NamespaceIds != nil {
+			t.Errorf("NamespaceIds = %#v, want nil", got.NamespaceIds)
+		}
+		if got.ExcludeNamespaceIds != nil {
+			t.Errorf("ExcludeNamespaceIds = %#v, want nil", got.ExcludeNamespaceIds)
+		}
+		if got.Tags != nil {
+			t.Errorf("Tags = %#v, want nil", got.Tags)
+		}
+	})
+
+	t.Run("trims surrounding whitespace on text query", func(t *testing.T) {
+		got := normalizeSearchQuery(SearchQuery{
+			Query: "  caddy   cert  ",
+			Limit: 25,
+			View:  ViewSummary,
+			Tags:  []string{"PKI", "infra"},
+		})
+		if got.Query != "caddy   cert" {
+			t.Errorf("Query = %q, want %q", got.Query, "caddy   cert")
+		}
+		if got.Limit != 25 || got.View != ViewSummary {
+			t.Errorf("Limit=%d View=%q, want 25 and %q", got.Limit, got.View, ViewSummary)
+		}
+		if !reflect.DeepEqual(got.Tags, []string{"infra", "pki"}) {
+			t.Errorf("Tags = %v, want [infra pki]", got.Tags)
+		}
+	})
 }
 
 func TestSearchHandlerValidation(t *testing.T) {
@@ -470,7 +556,20 @@ func TestSearchIntegrationPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connecting to postgres: %v", err)
 	}
-	defer adminConn.Close(ctx)
+	// Register Close before schema drops so LIFO cleanup drops schemas before
+	// closing adminConn.
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cleanupCancel()
+		_ = adminConn.Close(cleanupCtx)
+	})
+
+	if _, err := adminConn.Exec(ctx, `
+		create extension if not exists pg_trgm with schema public;
+		create extension if not exists btree_gin with schema public;
+	`); err != nil {
+		t.Fatalf("pre-installing extensions in public: %v", err)
+	}
 
 	schemaName := fmt.Sprintf("notes_search_v2_%d", time.Now().UnixNano())
 	if _, err := adminConn.Exec(ctx, fmt.Sprintf("create schema %s", pgx.Identifier{schemaName}.Sanitize())); err != nil {
@@ -479,7 +578,9 @@ func TestSearchIntegrationPostgres(t *testing.T) {
 	t.Cleanup(func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cleanupCancel()
-		_, _ = adminConn.Exec(cleanupCtx, fmt.Sprintf("drop schema if exists %s cascade", pgx.Identifier{schemaName}.Sanitize()))
+		if _, err := adminConn.Exec(cleanupCtx, fmt.Sprintf("drop schema if exists %s cascade", pgx.Identifier{schemaName}.Sanitize())); err != nil {
+			t.Errorf("dropping test schema %s: %v", schemaName, err)
+		}
 	})
 
 	pool := openSchemaPool(t, ctx, dsn, schemaName)
@@ -492,7 +593,9 @@ func TestSearchIntegrationPostgres(t *testing.T) {
 	t.Cleanup(func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cleanupCancel()
-		_, _ = adminConn.Exec(cleanupCtx, fmt.Sprintf("drop schema if exists %s cascade", pgx.Identifier{freshSchema}.Sanitize()))
+		if _, err := adminConn.Exec(cleanupCtx, fmt.Sprintf("drop schema if exists %s cascade", pgx.Identifier{freshSchema}.Sanitize())); err != nil {
+			t.Errorf("dropping fresh test schema %s: %v", freshSchema, err)
+		}
 	})
 	freshPool := openSchemaPool(t, ctx, dsn, freshSchema)
 	schemaBytes, err := os.ReadFile(filepath.Join("..", "..", "schema.sql"))
@@ -881,5 +984,207 @@ func TestSearchIntegrationPostgres(t *testing.T) {
 	rec = callSearch(`{"query":"caddy certificate","exclude_namespaces":["nonexistent","private"],"view":"summary"}`)
 	if rec.Code != http.StatusOK {
 		t.Errorf("unknown exclude ns: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Weak direct match linked from a strong direct match stays depth=0 (full
+	// body in ViewCompact) while preserving the higher propagated max score.
+	idStrong, err := noteData.CreateNote(ctx, userA, nsInfra, "zephyrite kalium quartzite", "zephyrite kalium quartzite mineral crystal lattice", []string{"zephyrite"}, "test")
+	if err != nil {
+		t.Fatalf("create strong direct match note: %v", err)
+	}
+	idWeak, err := noteData.CreateNote(ctx, userA, nsInfra, "Unrelated lab memo", "Briefly mentions zephyrite once among hardware racks cables power supplies and cooling fans.", nil, "test")
+	if err != nil {
+		t.Fatalf("create weak direct match note: %v", err)
+	}
+	if err := pool.Call(ctx, func(conn *pgx.Conn) error {
+		_, err := conn.Exec(ctx, `insert into note_edges (src_note_id, dst_note_id, relation) values ($1, $2, $3)`,
+			idStrong, idWeak, model.RelatesTo)
+		return err
+	}); err != nil {
+		t.Fatalf("linking strong to weak note: %v", err)
+	}
+
+	depth0DirectHits, err := noteData.Search(ctx, userA, SearchQuery{
+		Query: "zephyrite kalium quartzite",
+		Depth: 0,
+		Limit: 10,
+		View:  ViewCompact,
+	})
+	if err != nil {
+		t.Fatalf("depth=0 direct match search: %v", err)
+	}
+	var strong0, weak0 *SearchResult
+	for i := range depth0DirectHits {
+		switch depth0DirectHits[i].NoteId {
+		case idStrong:
+			strong0 = &depth0DirectHits[i]
+		case idWeak:
+			weak0 = &depth0DirectHits[i]
+		}
+	}
+	if strong0 == nil || weak0 == nil {
+		t.Fatalf("expected both strong and weak direct hits at depth=0, got %+v", depth0DirectHits)
+	}
+	if weak0.Score >= strong0.Score*0.5 {
+		t.Fatalf("test setup invalid: weak standalone score (%v) must be < strong*0.5 (%v)", weak0.Score, strong0.Score*0.5)
+	}
+
+	depth1DirectHits, err := noteData.Search(ctx, userA, SearchQuery{
+		Query: "zephyrite kalium quartzite",
+		Depth: 1,
+		Limit: 10,
+		View:  ViewCompact,
+	})
+	if err != nil {
+		t.Fatalf("depth=1 direct match search: %v", err)
+	}
+	var strong1, weak1 *SearchResult
+	for i := range depth1DirectHits {
+		switch depth1DirectHits[i].NoteId {
+		case idStrong:
+			strong1 = &depth1DirectHits[i]
+		case idWeak:
+			weak1 = &depth1DirectHits[i]
+		}
+	}
+	if strong1 == nil || weak1 == nil {
+		t.Fatalf("expected both strong and weak hits at depth=1, got %+v", depth1DirectHits)
+	}
+	if weak1.Depth != 0 {
+		t.Errorf("weak direct match flipped to depth=%d, want 0", weak1.Depth)
+	}
+	if weak1.ViaNoteId != nil || weak1.ViaRelation != nil {
+		t.Errorf("weak direct match has via metadata (%v, %v), want nil", weak1.ViaNoteId, weak1.ViaRelation)
+	}
+	if wantScore := strong0.Score * 0.5; math.Abs(weak1.Score-wantScore) > 1e-12 {
+		t.Errorf("weak1.Score = %v, want preserved max score %v", weak1.Score, wantScore)
+	}
+	if weak1.Body == "" {
+		t.Errorf("ViewCompact omitted body of weak direct match at depth=0")
+	}
+	rawWeak1, err := json.Marshal(*weak1)
+	if err != nil {
+		t.Fatalf("marshal weak1: %v", err)
+	}
+	var wm map[string]any
+	if err := json.Unmarshal(rawWeak1, &wm); err != nil {
+		t.Fatalf("unmarshal weak1: %v", err)
+	}
+	if _, ok := wm["body"]; !ok {
+		t.Errorf("ViewCompact JSON for weak direct match missing body")
+	}
+	if _, ok := wm["addendums"]; !ok {
+		t.Errorf("ViewCompact JSON for weak direct match missing addendums")
+	}
+
+	// 2-hop graph expansion must not bridge through excluded namespaces or archived notes.
+	idBridgeSeed, err := noteData.CreateNote(ctx, userA, nsInfra, "Bridge anchor", "bridgeanchor origin note", nil, "test")
+	if err != nil {
+		t.Fatalf("create bridge seed: %v", err)
+	}
+	idExcludedBridge, err := noteData.CreateNote(ctx, userA, nsPrivate, "Excluded middle", "hidden midpoint note", nil, "test")
+	if err != nil {
+		t.Fatalf("create excluded bridge: %v", err)
+	}
+	idBeyondExcluded, err := noteData.CreateNote(ctx, userA, nsInfra, "Beyond excluded", "reachable only via private namespace", nil, "test")
+	if err != nil {
+		t.Fatalf("create beyond excluded: %v", err)
+	}
+	idArchivedBridge, err := noteData.CreateNote(ctx, userA, nsInfra, "Archived middle", "archived midpoint note", nil, "test")
+	if err != nil {
+		t.Fatalf("create archived bridge: %v", err)
+	}
+	if _, err := noteData.SetArchived(ctx, userA, idArchivedBridge, true); err != nil {
+		t.Fatalf("archive middle note: %v", err)
+	}
+	idBeyondArchived, err := noteData.CreateNote(ctx, userA, nsInfra, "Beyond archived", "reachable only via archived note", nil, "test")
+	if err != nil {
+		t.Fatalf("create beyond archived: %v", err)
+	}
+	if err := pool.Call(ctx, func(conn *pgx.Conn) error {
+		edges := [][2]model.NoteId{
+			{idBridgeSeed, idExcludedBridge},
+			{idExcludedBridge, idBeyondExcluded},
+			{idBridgeSeed, idArchivedBridge},
+			{idArchivedBridge, idBeyondArchived},
+		}
+		for _, e := range edges {
+			if _, err := conn.Exec(ctx, `insert into note_edges (src_note_id, dst_note_id, relation) values ($1, $2, $3)`,
+				e[0], e[1], model.RelatesTo); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("inserting bridge edges: %v", err)
+	}
+
+	filteredBridgeHits, err := noteData.Search(ctx, userA, SearchQuery{
+		Query:               "bridgeanchor",
+		ExcludeNamespaceIds: []model.NamespaceId{nsPrivate},
+		IncludeArchived:     false,
+		Depth:               MaxDepth,
+		Limit:               20,
+	})
+	if err != nil {
+		t.Fatalf("filtered bridge search: %v", err)
+	}
+	if len(filteredBridgeHits) != 1 || filteredBridgeHits[0].NoteId != idBridgeSeed {
+		t.Fatalf("expected only idBridgeSeed (%d) without bridging, got %+v", idBridgeSeed, filteredBridgeHits)
+	}
+
+	unfilteredBridgeHits, err := noteData.Search(ctx, userA, SearchQuery{
+		Query:           "bridgeanchor",
+		IncludeArchived: true,
+		Depth:           MaxDepth,
+		Limit:           20,
+	})
+	if err != nil {
+		t.Fatalf("unfiltered bridge search: %v", err)
+	}
+	unfilteredSeen := make(map[model.NoteId]int, len(unfilteredBridgeHits))
+	for _, h := range unfilteredBridgeHits {
+		unfilteredSeen[h.NoteId] = h.Depth
+	}
+	if unfilteredSeen[idBeyondExcluded] != 2 || unfilteredSeen[idBeyondArchived] != 2 {
+		t.Fatalf("expected both 2-hop targets when unfiltered, got depths %+v", unfilteredSeen)
+	}
+
+	// Stop-word-only query with ViewSummary does not error.
+	stopHits, err := noteData.Search(ctx, userA, SearchQuery{
+		Query: "the and of",
+		Depth: 0,
+		Limit: 10,
+		View:  ViewSummary,
+	})
+	if err != nil {
+		t.Fatalf("stop-word-only summary search failed: %v", err)
+	}
+	for _, h := range stopHits {
+		if _, err := json.Marshal(h); err != nil {
+			t.Fatalf("marshaling stop-word summary hit %d failed: %v", h.NoteId, err)
+		}
+	}
+
+	// Whitespace-only query in NoteData.Search routes cleanly to browse path.
+	wsBrowseHits, err := noteData.Search(ctx, userA, SearchQuery{
+		Query:               "   \t\n ",
+		ExcludeNamespaceIds: []model.NamespaceId{nsPrivate},
+		Limit:               20,
+		View:                ViewSummary,
+	})
+	if err != nil {
+		t.Fatalf("whitespace-only browse search failed: %v", err)
+	}
+	if len(wsBrowseHits) == 0 {
+		t.Fatalf("expected browse results for whitespace-only query")
+	}
+	for _, h := range wsBrowseHits {
+		if h.NoteId == idPrivate {
+			t.Errorf("excluded private note leaked in whitespace browse")
+		}
+		if h.Snippet != "" {
+			t.Errorf("expected empty snippet in whitespace browse, got %q", h.Snippet)
+		}
 	}
 }

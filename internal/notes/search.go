@@ -115,7 +115,7 @@ tsq as (
 ),
 tsq_any as (
 	select case
-	         when $9::text <> '' then websearch_to_tsquery('english', $9::text)
+	         when $9::text <> '' then nullif(websearch_to_tsquery('english', $9::text), ''::tsquery)
 	         else null::tsquery
 	       end as q
 ),
@@ -138,15 +138,29 @@ visible as (
 	  and ($8::bigint[] is null or not (n.namespace_id = any($8::bigint[])))
 	  and ($4::bool or n.archived_time is null)
 ),
--- Edges with both endpoints owned by the caller. POST /v1/edges already
--- refuses to link across users, so this restates an invariant rather than
+-- Edges with both endpoints owned by the caller and visible under the current
+-- exclude-namespace and archive filters so depth >= 2 walks cannot bridge
+-- through excluded or archived notes. POST /v1/edges already refuses to link
+-- across users, so the ownership check restates an invariant rather than
 -- enforcing a new one: traversal cannot step outside the tenant even if a row
 -- got in some other way, e.g. a hand-edited restore.
 owned_edges as not materialized (
 	select e.src_note_id as from_id, e.dst_note_id as to_id, e.relation
 	from note_edges e
-	where exists (select 1 from notes s where s.note_id = e.src_note_id and s.user_id = $7::bigint)
-	  and exists (select 1 from notes d where d.note_id = e.dst_note_id and d.user_id = $7::bigint)
+	where exists (
+		select 1 from notes s
+		where s.note_id = e.src_note_id
+		  and s.user_id = $7::bigint
+		  and ($8::bigint[] is null or not (s.namespace_id = any($8::bigint[])))
+		  and ($4::bool or s.archived_time is null)
+	)
+	  and exists (
+		select 1 from notes d
+		where d.note_id = e.dst_note_id
+		  and d.user_id = $7::bigint
+		  and ($8::bigint[] is null or not (d.namespace_id = any($8::bigint[])))
+		  and ($4::bool or d.archived_time is null)
+	)
 ),
 -- followed in both directions: a note is just as relevant when something else
 -- points at it
@@ -255,13 +269,17 @@ superseded as (
 scored as (
 	select distinct on (w.note_id)
 	       w.note_id,
-	       case when sup.superseded_by is not null then w.score * 0.5 else w.score end as score,
+	       case when sup.superseded_by is not null
+	            then max(w.score) over (partition by w.note_id) * 0.5
+	            else max(w.score) over (partition by w.note_id)
+	       end as score,
 	       w.depth,
 	       w.via_note_id,
-	       w.via_relation
+	       w.via_relation,
+	       sup.superseded_by
 	from walk w
 	left join superseded sup on sup.note_id = w.note_id
-	order by w.note_id, w.score desc, w.depth asc, w.via_note_id asc nulls first, w.via_relation asc nulls first
+	order by w.note_id, (w.depth > 0) asc, w.score desc, w.depth asc, w.via_note_id asc nulls first, w.via_relation asc nulls first
 )
 select v.note_id, v.namespace_id, ns.name, v.title,
        case when $10::bool or ($11::bool and s.depth > 0) then '' else v.body end,
@@ -277,33 +295,32 @@ select v.note_id, v.namespace_id, ns.name, v.title,
                        when v.body <> '' and (
                            to_tsvector('english', v.body) ||
                            to_tsvector('english', regexp_replace(v.body, '[./:_-]+', ' ', 'g'))
-                       ) @@ coalesce(nullif(tsq_any.q, ''::tsquery), tsq.q)
+                       ) @@ coalesce(tsq_any.q, tsq.q)
                        then v.body
                        else (
                            select a.content
                            from note_addendums a
                            where a.note_id = v.note_id
                              and a.user_id = v.user_id
-                             and a.search @@ coalesce(nullif(tsq_any.q, ''::tsquery), tsq.q)
-                           order by ts_rank(a.search, coalesce(nullif(tsq_any.q, ''::tsquery), tsq.q)) desc, a.created_time desc
+                             and a.search @@ coalesce(tsq_any.q, tsq.q)
+                           order by ts_rank(a.search, coalesce(tsq_any.q, tsq.q)) desc, a.created_time desc
                            limit 1
                        )
                    end,
                    v.body,
                    ''
                ),
-               coalesce(nullif(tsq_any.q, ''::tsquery), tsq.q),
+               coalesce(tsq_any.q, tsq.q),
                'MaxWords=35, MinWords=15, MaxFragments=2, StartSel=<<, StopSel=>>'
            ), 600)
        else '' end,
-       sup.superseded_by,
+       s.superseded_by,
        s.via_note_id,
        s.via_relation,
        s.score::float8, s.depth
 from scored s
 join visible v on v.note_id = s.note_id
 join namespaces ns on ns.namespace_id = v.namespace_id
-left join superseded sup on sup.note_id = v.note_id
 cross join tsq
 cross join tsq_any
 order by s.score desc, v.last_activity_time desc
@@ -346,35 +363,38 @@ where n.user_id = $5::bigint
 order by n.last_activity_time desc
 limit $4::int`
 
+func normalizeSearchQuery(query SearchQuery) SearchQuery {
+	query.Query = strings.TrimSpace(query.Query)
+	if query.Limit <= 0 {
+		query.Limit = DefaultLimit
+	}
+	if query.View == "" {
+		query.View = ViewFull
+	}
+	// A nil slice encodes as SQL NULL, which the query reads as "no filter".
+	// An empty non-nil slice would instead match nothing, so collapse it.
+	if len(query.NamespaceIds) == 0 {
+		query.NamespaceIds = nil
+	}
+	if len(query.ExcludeNamespaceIds) == 0 {
+		query.ExcludeNamespaceIds = nil
+	}
+	query.Tags = normalizeTags(query.Tags)
+	if len(query.Tags) == 0 {
+		query.Tags = nil
+	}
+	return query
+}
+
 func (n *NoteData) Search(
 	ctx context.Context,
 	userId auth.UserId,
 	query SearchQuery,
 ) ([]SearchResult, error) {
-	if query.Limit <= 0 {
-		query.Limit = DefaultLimit
-	}
+	query = normalizeSearchQuery(query)
 	view := query.View
-	if view == "" {
-		view = ViewFull
-	}
 	isSummary := view == ViewSummary
 	isCompact := view == ViewCompact
-
-	// A nil slice encodes as SQL NULL, which the query reads as "no filter".
-	// An empty non-nil slice would instead match nothing, so collapse it.
-	namespaceIds := query.NamespaceIds
-	if len(namespaceIds) == 0 {
-		namespaceIds = nil
-	}
-	excludeNamespaceIds := query.ExcludeNamespaceIds
-	if len(excludeNamespaceIds) == 0 {
-		excludeNamespaceIds = nil
-	}
-	tags := normalizeTags(query.Tags)
-	if len(tags) == 0 {
-		tags = nil
-	}
 	orQuery := buildSoftORQuery(query.Query)
 
 	results, err := store.CallAndReturn(ctx, n.pool, func(conn *pgx.Conn) ([]SearchResult, error) {
@@ -382,11 +402,11 @@ func (n *NoteData) Search(
 		var err error
 		if query.Query == "" {
 			rows, err = conn.Query(ctx, browseNotes,
-				namespaceIds, tags, query.IncludeArchived, query.Limit, userId, excludeNamespaceIds, isSummary)
+				query.NamespaceIds, query.Tags, query.IncludeArchived, query.Limit, userId, query.ExcludeNamespaceIds, isSummary)
 		} else {
 			rows, err = conn.Query(ctx, searchNotes,
-				query.Query, namespaceIds, tags, query.IncludeArchived, query.Depth, query.Limit, userId,
-				excludeNamespaceIds, orQuery, isSummary, isCompact)
+				query.Query, query.NamespaceIds, query.Tags, query.IncludeArchived, query.Depth, query.Limit, userId,
+				query.ExcludeNamespaceIds, orQuery, isSummary, isCompact)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("querying db for notes: %w", err)

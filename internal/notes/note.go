@@ -134,13 +134,17 @@ type summarySearchResult struct {
 }
 
 func (r SearchResult) MarshalJSON() ([]byte, error) {
+	tags := r.Tags
+	if tags == nil {
+		tags = []string{}
+	}
 	if r.omitContent {
 		return json.Marshal(summarySearchResult{
 			NoteId:           r.NoteId,
 			Namespace:        r.Namespace,
 			NamespaceId:      r.NamespaceId,
 			Title:            r.Title,
-			Tags:             r.Tags,
+			Tags:             tags,
 			Source:           r.Source,
 			CreatedTime:      r.CreatedTime,
 			LastActivityTime: r.LastActivityTime,
@@ -166,7 +170,7 @@ func (r SearchResult) MarshalJSON() ([]byte, error) {
 		NamespaceId:      r.NamespaceId,
 		Title:            r.Title,
 		Body:             r.Body,
-		Tags:             r.Tags,
+		Tags:             tags,
 		Source:           r.Source,
 		CreatedTime:      r.CreatedTime,
 		LastActivityTime: r.LastActivityTime,
