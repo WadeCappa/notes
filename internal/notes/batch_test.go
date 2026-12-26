@@ -231,13 +231,15 @@ func TestLiveBatchNotes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("store.Open failed: %v", err)
 	}
-	defer pool.Close()
+	t.Cleanup(pool.Close)
 
 	userA, userB := testUserPair(t)
 	t.Cleanup(func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cleanupCancel()
-		_, _ = pool.Raw().Exec(cleanupCtx, `delete from namespaces where user_id = any($1::bigint[])`, []auth.UserId{userA, userB})
+		if _, err := pool.Raw().Exec(cleanupCtx, `delete from namespaces where user_id = any($1::bigint[])`, []auth.UserId{userA, userB}); err != nil {
+			t.Errorf("cleaning up test namespaces: %v", err)
+		}
 	})
 
 	nsDB := namespaces.NewNamespaceData(pool)

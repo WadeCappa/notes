@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/json"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -76,6 +78,11 @@ func TestBuildHandlerWiring(t *testing.T) {
 	})
 
 	t.Run("large response is gzip compressed when accepted", func(t *testing.T) {
+		var logs bytes.Buffer
+		origOut := log.Writer()
+		log.SetOutput(&logs)
+		t.Cleanup(func() { log.SetOutput(origOut) })
+
 		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
 		req.Header.Set("Authorization", "Bearer user-tok")
 		req.Header.Set("Content-Type", "application/json")
@@ -110,6 +117,22 @@ func TestBuildHandlerWiring(t *testing.T) {
 		}
 		if len(resp.Result.Tools) != 14 {
 			t.Fatalf("got %d tools, want 14", len(resp.Result.Tools))
+		}
+		if !strings.Contains(logs.String(), "POST /mcp 200 ") {
+			t.Fatalf("expected LogRequests to capture 200 on compressed response, got logs=%q", logs.String())
+		}
+
+		// Also verify LogRequests captures error status codes (e.g. 405).
+		logs.Reset()
+		errReq := httptest.NewRequest(http.MethodGet, "/mcp", nil)
+		errReq.Header.Set("Authorization", "Bearer user-tok")
+		errRec := httptest.NewRecorder()
+		handler.ServeHTTP(errRec, errReq)
+		if errRec.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("GET /mcp status = %d, want 405", errRec.Code)
+		}
+		if !strings.Contains(logs.String(), "GET /mcp 405 ") {
+			t.Fatalf("expected LogRequests to capture 405 on error response, got logs=%q", logs.String())
 		}
 	})
 
