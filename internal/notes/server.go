@@ -17,6 +17,7 @@ type notesServer struct {
 func Routes(mux *http.ServeMux, db *NoteData, namespaceData *namespaces.NamespaceData) {
 	server := &notesServer{db: db, namespaces: namespaceData}
 	mux.HandleFunc("POST /v1/notes", server.createNote)
+	mux.HandleFunc("POST /v1/notes/batch", server.batchNotes)
 	mux.HandleFunc("GET /v1/notes/{id}", server.getNote)
 	mux.HandleFunc("PATCH /v1/notes/{id}", server.updateNote)
 	mux.HandleFunc("DELETE /v1/notes/{id}", server.deleteNote)
