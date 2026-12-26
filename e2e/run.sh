@@ -6,7 +6,7 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 CONTAINER_NAME="notes-e2e-pg-$$-$(date +%s)"
 POSTGRES_IMAGE="postgres:17-alpine"
-POSTGRES_PASSWORD="e2e-test-password"
+POSTGRES_PASSWORD="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 
 cleanup() {
 	docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true

@@ -117,7 +117,7 @@ func toolDefinitions() []toolDefinition {
 				Properties: map[string]any{
 					"query":              map[string]any{"type": "string", "description": "Search text. Omit or pass empty string to browse most recently active notes."},
 					"namespaces":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Restrict matching notes to these namespaces."},
-					"exclude_namespaces": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Exclude these namespaces (e.g. ['briefings'] to avoid daily brief noise)."},
+					"exclude_namespaces": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Exclude these namespaces (e.g. ['scratch'] to filter out noisy ephemeral notes)."},
 					"tags":               map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Require notes to carry all specified tags."},
 					"depth":              map[string]any{"type": "integer", "minimum": 0, "maximum": maxTraversalDepth, "default": defaultSearchDepth, "description": "Graph expansion hops from matched notes (0..3)."},
 					"limit":              map[string]any{"type": "integer", "minimum": 1, "maximum": maxSearchLimit, "default": defaultSearchLimit, "description": "Maximum results to return (1..100)."},

@@ -132,7 +132,6 @@ func startNotesServer(t *testing.T, opts serverOptions) *testServer {
 
 	args := []string{
 		fmt.Sprintf("--port=%d", port),
-		"--postgresUrl=" + opts.postgresURL,
 		"--auth-hostname=" + opts.authAddr,
 		"--snapshot-dir=" + snapDir,
 		"--snapshot-interval=0",
@@ -143,11 +142,14 @@ func startNotesServer(t *testing.T, opts serverOptions) *testServer {
 
 	cmd := exec.Command(notesBinaryPath, args...)
 	env := os.Environ()
-	filtered := make([]string, 0, len(env)+1)
+	filtered := make([]string, 0, len(env)+2)
 	for _, entry := range env {
-		if !strings.HasPrefix(entry, "NOTES_OPERATOR_TOKEN=") {
+		if !strings.HasPrefix(entry, "NOTES_OPERATOR_TOKEN=") && !strings.HasPrefix(entry, "NOTES_POSTGRES_URL=") {
 			filtered = append(filtered, entry)
 		}
+	}
+	if opts.postgresURL != "" {
+		filtered = append(filtered, "NOTES_POSTGRES_URL="+opts.postgresURL)
 	}
 	if opts.operatorToken != "" {
 		filtered = append(filtered, "NOTES_OPERATOR_TOKEN="+opts.operatorToken)
@@ -401,7 +403,7 @@ func openDB(t *testing.T, dsn string) *pgxpool.Pool {
 	defer cancel()
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
-		t.Fatalf("pgxpool.New(%s): %v", dsn, err)
+		t.Fatalf("pgxpool.New: %v", err)
 	}
 	if err := pool.Ping(ctx); err != nil {
 		pool.Close()

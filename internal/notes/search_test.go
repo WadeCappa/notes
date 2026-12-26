@@ -40,9 +40,9 @@ func TestBuildSoftORQuery(t *testing.T) {
 		{name: "empty", input: "", want: ""},
 		{name: "whitespace only", input: "   \t\n ", want: ""},
 		{name: "punctuation only", input: "... --- /// ::: ___", want: ""},
-		{name: "single word", input: "caddy", want: ""},
-		{name: "duplicate single word", input: "Caddy caddy CADDY", want: ""},
-		{name: "multi word plain", input: "January travel trip flight flying", want: "January OR travel OR trip OR flight OR flying"},
+		{name: "single word", input: "proxy", want: ""},
+		{name: "duplicate single word", input: "Proxy proxy PROXY", want: ""},
+		{name: "multi word plain", input: "deploy release pipeline canary rollback", want: "deploy OR release OR pipeline OR canary OR rollback"},
 		{name: "explicit uppercase OR", input: "foo OR bar", want: ""},
 		{name: "leading uppercase OR", input: "OR foo bar", want: ""},
 		{name: "trailing uppercase OR", input: "foo bar OR", want: ""},
@@ -50,17 +50,17 @@ func TestBuildSoftORQuery(t *testing.T) {
 		{name: "word containing OR", input: "ORDER BY", want: "ORDER OR BY"},
 		{name: "single word containing OR", input: "orange", want: ""},
 		{name: "quoted phrase", input: `"exact phrase"`, want: ""},
-		{name: "mixed quoted phrase", input: `caddy "root cert"`, want: ""},
+		{name: "mixed quoted phrase", input: `proxy "root cert"`, want: ""},
 		{name: "leading negation", input: "-deprecated", want: ""},
-		{name: "trailing negation", input: "caddy -deprecated", want: ""},
+		{name: "trailing negation", input: "proxy -deprecated", want: ""},
 		{name: "numeric negation", input: "port -8080", want: ""},
-		{name: "double dash negation", input: "caddy --deprecated", want: ""},
+		{name: "double dash negation", input: "proxy --deprecated", want: ""},
 		{name: "standalone dash separator", input: "foo - bar", want: "foo OR bar"},
 		{name: "standalone double dash separator", input: "foo -- bar", want: "foo OR bar"},
 		{name: "arrow separator", input: "foo -> bar", want: "foo OR bar"},
-		{name: "dotted identifier", input: "security.pki.certificates", want: "security OR pki OR certificates"},
-		{name: "hyphenated identifier", input: "home-assistant", want: "home OR assistant"},
-		{name: "hyphen and dot filename", input: "caddy-root.crt", want: "caddy OR root OR crt"},
+		{name: "dotted identifier", input: "app.tls.ca_bundle", want: "app OR tls OR ca OR bundle"},
+		{name: "hyphenated identifier", input: "worker-pool", want: "worker OR pool"},
+		{name: "hyphen and dot filename", input: "service-root.pem", want: "service OR root OR pem"},
 		{name: "file path", input: "internal/notes/search.go", want: "internal OR notes OR search OR go"},
 		{name: "colon and underscore", input: "host:port_123", want: "host OR port OR 123"},
 		{name: "case insensitive dedupe", input: "Foo foo bar BAR baz", want: "Foo OR bar OR baz"},
@@ -185,9 +185,9 @@ func TestSearchResultMarshalJSON(t *testing.T) {
 				NoteId:           202,
 				Namespace:        "infra",
 				NamespaceId:      11,
-				Title:            "Caddy PKI",
+				Title:            "Proxy PKI",
 				Body:             "secret body that must not be serialized",
-				Tags:             []string{"caddy", "pki"},
+				Tags:             []string{"proxy", "pki"},
 				Source:           "session-1",
 				CreatedTime:      now,
 				LastActivityTime: now,
@@ -197,7 +197,7 @@ func TestSearchResultMarshalJSON(t *testing.T) {
 			},
 			AddendumCount: 1,
 			BodyBytes:     len("secret body that must not be serialized"),
-			Snippet:       "<<Caddy>> PKI cert details",
+			Snippet:       "<<Proxy>> PKI cert details",
 			SupersededBy:  []model.NoteId{303, 304},
 			Score:         0.75,
 			Depth:         0,
@@ -359,13 +359,13 @@ func TestNormalizeSearchQuery(t *testing.T) {
 
 	t.Run("trims surrounding whitespace on text query", func(t *testing.T) {
 		got := normalizeSearchQuery(SearchQuery{
-			Query: "  caddy   cert  ",
+			Query: "  proxy   cert  ",
 			Limit: 25,
 			View:  ViewSummary,
 			Tags:  []string{"PKI", "infra"},
 		})
-		if got.Query != "caddy   cert" {
-			t.Errorf("Query = %q, want %q", got.Query, "caddy   cert")
+		if got.Query != "proxy   cert" {
+			t.Errorf("Query = %q, want %q", got.Query, "proxy   cert")
 		}
 		if got.Limit != 25 || got.View != ViewSummary {
 			t.Errorf("Limit=%d View=%q, want 25 and %q", got.Limit, got.View, ViewSummary)
@@ -632,9 +632,9 @@ func TestSearchIntegrationPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create infra ns: %v", err)
 	}
-	nsTravel, err := nsData.CreateNamespace(ctx, userA, "travel", "trips")
+	nsReleases, err := nsData.CreateNamespace(ctx, userA, "releases", "deployments")
 	if err != nil {
-		t.Fatalf("create travel ns: %v", err)
+		t.Fatalf("create releases ns: %v", err)
 	}
 	nsPrivate, err := nsData.CreateNamespace(ctx, userA, "private", "excluded")
 	if err != nil {
@@ -645,7 +645,7 @@ func TestSearchIntegrationPostgres(t *testing.T) {
 		t.Fatalf("create userB ns: %v", err)
 	}
 
-	idPKI, err := noteData.CreateNote(ctx, userA, nsInfra, "caddy-root.crt", "Installed under security.pki.certificates via home-assistant", []string{"pki"}, "test")
+	idPKI, err := noteData.CreateNote(ctx, userA, nsInfra, "service-root.pem", "Installed under app.tls.ca_bundle via worker-pool", []string{"pki"}, "test")
 	if err != nil {
 		t.Fatalf("create pki note: %v", err)
 	}
@@ -698,13 +698,13 @@ func TestSearchIntegrationPostgres(t *testing.T) {
 	}
 
 	// Seed remaining fixtures.
-	idTravelPartial, err := noteData.CreateNote(ctx, userA, nsTravel, "January itinerary", "Booked a January travel flight to Denver", nil, "test")
+	idReleasePartial, err := noteData.CreateNote(ctx, userA, nsReleases, "Canary rollout", "Deployed canary release pipeline to staging", nil, "test")
 	if err != nil {
-		t.Fatalf("create partial travel note: %v", err)
+		t.Fatalf("create partial release note: %v", err)
 	}
-	idTravelFull, err := noteData.CreateNote(ctx, userA, nsTravel, "January travel trip", "Full January travel trip flight flying plan confirmed", nil, "test")
+	idReleaseFull, err := noteData.CreateNote(ctx, userA, nsReleases, "Deploy release pipeline", "Full deploy release pipeline canary rollback plan confirmed", nil, "test")
 	if err != nil {
-		t.Fatalf("create full travel note: %v", err)
+		t.Fatalf("create full release note: %v", err)
 	}
 	idOld, err := noteData.CreateNote(ctx, userA, nsInfra, "Old proxy config", "legacy reverse proxy TLS certificate notes", nil, "test")
 	if err != nil {
@@ -721,7 +721,7 @@ func TestSearchIntegrationPostgres(t *testing.T) {
 	if _, err := noteData.SetArchived(ctx, userA, idArchivedSup, true); err != nil {
 		t.Fatalf("archive draft: %v", err)
 	}
-	idPrivate, err := noteData.CreateNote(ctx, userA, nsPrivate, "Private travel", "January travel trip flight flying secret", nil, "test")
+	idPrivate, err := noteData.CreateNote(ctx, userA, nsPrivate, "Private release", "deploy release pipeline canary rollback secret", nil, "test")
 	if err != nil {
 		t.Fatalf("create private note: %v", err)
 	}
@@ -729,7 +729,7 @@ func TestSearchIntegrationPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create neighbor note: %v", err)
 	}
-	idUserB, err := noteData.CreateNote(ctx, userB, nsOtherUser, "Other user note", "caddy certificate January travel trip flight flying", nil, "test")
+	idUserB, err := noteData.CreateNote(ctx, userB, nsOtherUser, "Other user note", "service bundle deploy release pipeline canary rollback", nil, "test")
 	if err != nil {
 		t.Fatalf("create userB note: %v", err)
 	}
@@ -759,12 +759,12 @@ func TestSearchIntegrationPostgres(t *testing.T) {
 	}
 
 	// Identifier split on title/body and addendum.
-	splitHits, err := noteData.Search(ctx, userA, SearchQuery{Query: "caddy certificate", Depth: 0, Limit: 10})
+	splitHits, err := noteData.Search(ctx, userA, SearchQuery{Query: "service bundle", Depth: 0, Limit: 10})
 	if err != nil {
 		t.Fatalf("identifier split search: %v", err)
 	}
 	if len(splitHits) == 0 || splitHits[0].NoteId != idPKI {
-		t.Fatalf("expected idPKI (%d) as top hit for 'caddy certificate', got %+v", idPKI, splitHits)
+		t.Fatalf("expected idPKI (%d) as top hit for 'service bundle', got %+v", idPKI, splitHits)
 	}
 	addHits, err := noteData.Search(ctx, userA, SearchQuery{Query: "search go", Depth: 0, Limit: 10})
 	if err != nil {
@@ -776,7 +776,7 @@ func TestSearchIntegrationPostgres(t *testing.T) {
 
 	// Soft-OR partial recall + full match outranking partial match + exclude_namespaces.
 	orHits, err := noteData.Search(ctx, userA, SearchQuery{
-		Query:               "January travel trip flight flying",
+		Query:               "deploy release pipeline canary rollback",
 		ExcludeNamespaceIds: []model.NamespaceId{nsPrivate},
 		Depth:               0,
 		Limit:               10,
@@ -787,14 +787,14 @@ func TestSearchIntegrationPostgres(t *testing.T) {
 	if len(orHits) != 2 {
 		t.Fatalf("expected 2 non-excluded soft-OR hits, got %d: %+v", len(orHits), orHits)
 	}
-	if orHits[0].NoteId != idTravelFull || orHits[1].NoteId != idTravelPartial {
+	if orHits[0].NoteId != idReleaseFull || orHits[1].NoteId != idReleasePartial {
 		t.Fatalf("unexpected soft-OR ranking: got [%d, %d], want [%d, %d]",
-			orHits[0].NoteId, orHits[1].NoteId, idTravelFull, idTravelPartial)
+			orHits[0].NoteId, orHits[1].NoteId, idReleaseFull, idReleasePartial)
 	}
 
 	// ViewSummary omits body/addendums, computes body_bytes, addendum_count, snippet.
 	summaryHits, err := noteData.Search(ctx, userA, SearchQuery{
-		Query: "caddy certificate",
+		Query: "service bundle",
 		Depth: 0,
 		Limit: 10,
 		View:  ViewSummary,
@@ -822,7 +822,7 @@ func TestSearchIntegrationPostgres(t *testing.T) {
 	if summaryHits[0].AddendumCount != 1 {
 		t.Errorf("addendum_count = %d, want 1", summaryHits[0].AddendumCount)
 	}
-	if wantBytes := len("Installed under security.pki.certificates via home-assistant"); summaryHits[0].BodyBytes != wantBytes {
+	if wantBytes := len("Installed under app.tls.ca_bundle via worker-pool"); summaryHits[0].BodyBytes != wantBytes {
 		t.Errorf("body_bytes = %d, want %d", summaryHits[0].BodyBytes, wantBytes)
 	}
 	if summaryHits[0].Snippet == "" {
@@ -831,7 +831,7 @@ func TestSearchIntegrationPostgres(t *testing.T) {
 
 	// ViewCompact + cycle-safe graph expansion + exclude_namespaces during walk.
 	compactHits, err := noteData.Search(ctx, userA, SearchQuery{
-		Query:               "caddy certificate",
+		Query:               "service bundle",
 		ExcludeNamespaceIds: []model.NamespaceId{nsPrivate},
 		Depth:               MaxDepth,
 		Limit:               10,
@@ -935,7 +935,7 @@ func TestSearchIntegrationPostgres(t *testing.T) {
 	// Verify EXPLAIN confirms seedable is inlined (not materialized).
 	if err := pool.Call(ctx, func(conn *pgx.Conn) error {
 		rows, err := conn.Query(ctx, "EXPLAIN "+searchNotes,
-			"caddy certificate", nil, nil, false, 1, 10, userA, nil, "caddy OR certificate", false, false)
+			"service bundle", nil, nil, false, 1, 10, userA, nil, "service OR bundle", false, false)
 		if err != nil {
 			return err
 		}
@@ -981,7 +981,7 @@ func TestSearchIntegrationPostgres(t *testing.T) {
 		t.Errorf("unknown custom ns: status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	// Unknown exclude_namespaces entry is silently ignored.
-	rec = callSearch(`{"query":"caddy certificate","exclude_namespaces":["nonexistent","private"],"view":"summary"}`)
+	rec = callSearch(`{"query":"service bundle","exclude_namespaces":["nonexistent","private"],"view":"summary"}`)
 	if rec.Code != http.StatusOK {
 		t.Errorf("unknown exclude ns: status=%d body=%s", rec.Code, rec.Body.String())
 	}

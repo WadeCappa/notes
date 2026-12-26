@@ -49,15 +49,16 @@ and token-saving defaults (`view: "summary"` on `search_notes` and
 ### REST `curl` Fallback
 
 If MCP tools are not configured, use `NOTES_URL` (e.g.
-`https://<your-notes-host>:12443` or `http://127.0.0.1:6200`) and
-`NOTES_AUTH_TOKEN` (`authmaster/cmd/cli -cmd login`). Notes are **per user**:
+`https://<your-notes-host>` or `http://127.0.0.1:6200`) and
+`NOTES_AUTH_TOKEN` (your auth token). Notes are **per user**:
 this token scopes every read and write.
 
 Check availability once at the start of a session; if unreachable, carry on
-without memory rather than blocking:
+without memory rather than blocking (if your reverse proxy uses an internal CA,
+trust the CA in your system store or set `CURL_CA_BUNDLE`):
 
 ```sh
-curl -sk --fail-with-body --compressed "$NOTES_URL/healthz"
+curl -sS --fail-with-body --compressed "$NOTES_URL/healthz"
 ```
 
 Always use `--fail-with-body --compressed` (never `-f`):
@@ -65,10 +66,10 @@ Always use `--fail-with-body --compressed` (never `-f`):
 - `--fail-with-body` prints the error and hint **and** still exits non-zero.
 - `--compressed` transparently enables HTTP gzip (server compresses bodies ≥ 512 bytes).
 
-Include the auth header on every `/v1` request (drop `-k` if the CA is trusted):
+Include the auth header on every `/v1` request:
 
 ```sh
-curl -sk --fail-with-body --compressed \
+curl -sS --fail-with-body --compressed \
   -H "Authorization: $NOTES_AUTH_TOKEN" -H 'Content-Type: application/json' ...
 ```
 
@@ -93,21 +94,21 @@ checking how a service is deployed, check notes first. Always use
 ### Quick briefing on a project or repo
 
 Check namespaces (with active `note_count` and `archived_count`), browse the
-most recently active notes in summary view (excluding noisy namespaces such as
-`briefings`), then batch-hydrate the ones that matter:
+most recently active notes in summary view (excluding noisy ephemeral namespaces
+such as `scratch`), then batch-hydrate the ones that matter:
 
 ```sh
 # 1. See available namespaces and note counts
-curl -sk --fail-with-body --compressed \
+curl -sS --fail-with-body --compressed \
   -H "Authorization: $NOTES_AUTH_TOKEN" "$NOTES_URL/v1/namespaces"
 
 # 2. Browse recent active notes in summary view (exclude noisy namespaces)
-curl -sk --fail-with-body --compressed -X POST "$NOTES_URL/v1/search" \
+curl -sS --fail-with-body --compressed -X POST "$NOTES_URL/v1/search" \
   -H "Authorization: $NOTES_AUTH_TOKEN" -H 'Content-Type: application/json' \
-  -d '{"query":"","namespaces":["notes"],"exclude_namespaces":["briefings"],"limit":15,"view":"summary"}'
+  -d '{"query":"","namespaces":["notes"],"exclude_namespaces":["scratch"],"limit":15,"view":"summary"}'
 
 # 3. Hydrate only the 1-5 relevant hits in one round trip
-curl -sk --fail-with-body --compressed -X POST "$NOTES_URL/v1/notes/batch" \
+curl -sS --fail-with-body --compressed -X POST "$NOTES_URL/v1/notes/batch" \
   -H "Authorization: $NOTES_AUTH_TOKEN" -H 'Content-Type: application/json' \
   -d '{"note_ids":[101,142]}'
 ```
@@ -115,9 +116,9 @@ curl -sk --fail-with-body --compressed -X POST "$NOTES_URL/v1/notes/batch" \
 ### Targeted search (with automatic 1-hop graph expansion)
 
 ```sh
-curl -sk --fail-with-body --compressed -X POST "$NOTES_URL/v1/search" \
+curl -sS --fail-with-body --compressed -X POST "$NOTES_URL/v1/search" \
   -H "Authorization: $NOTES_AUTH_TOKEN" -H 'Content-Type: application/json' \
-  -d '{"query":"deploy fails with permission denied","exclude_namespaces":["briefings"],"limit":15,"view":"summary"}'
+  -d '{"query":"deploy fails with permission denied","exclude_namespaces":["scratch"],"limit":15,"view":"summary"}'
 ```
 
 Search request fields (all optional):
@@ -126,7 +127,7 @@ Search request fields (all optional):
 |---|---|
 | `query` | text matched across titles, bodies, tags, and addendums. Empty `""` browses by `last_activity_time desc` (no graph expansion). |
 | `namespaces` | namespace names to seed from. Omit to search all namespaces. Graph expansion (`depth > 0`) still crosses namespace boundaries. Searching `"default"` before your first write gracefully returns `[]`. |
-| `exclude_namespaces` | namespaces excluded from seeding, browse, graph expansion, and intermediate hops (e.g. `["briefings"]` for durable topic searches). Unknown names are silently ignored. |
+| `exclude_namespaces` | namespaces excluded from seeding, browse, graph expansion, and intermediate hops (e.g. `["scratch"]` for durable topic searches). Unknown names are silently ignored. |
 | `tags` | note must carry **all** listed tags (lowercased/hyphenated). |
 | `depth` | bidirectional edge hops from matches. Default `1`, `0` disables, max `3`. |
 | `limit` | max results (`1..100`). Default `15` in MCP `search_notes`, `10` in REST `POST /v1/search`. |
@@ -144,7 +145,7 @@ Search request fields (all optional):
   or leading `-word` negation disable soft-OR so explicit operators stay strict.
 - **Identifier splitting**: `[./:_-]+` punctuation is split and indexed
   alongside originals across titles, bodies, and addendums — so searching
-  `caddy certificate` finds `security.pki.certificates`, and searching `search`
+  `tls bundle` finds `app.tls.ca_bundle`, and searching `search`
   finds `internal/notes/search.go`.
 - **`ts_headline` snippets**: in `summary` and `compact` (for `depth >= 1`)
   views, `snippet` (up to 600 chars, matches wrapped in `<<...>>`) is pulled
@@ -188,7 +189,7 @@ agents right away.
 - **Debugging trails & root causes** — exact error strings, what you ruled out
   (so nobody retries dead ends), actual root cause, and verified fix.
 - **Environment & infrastructure topology** — container names, Docker networks,
-  ports, reverse-proxy routes, WireGuard/Caddy wiring, host paths, DB names,
+  ports, reverse-proxy/VPN routes, host paths, DB names,
   backup/snapshot locations.
 - **Decisions, tradeoffs & user preferences** — why option A beat B, rejected
   approaches, conventions the user asked for.
@@ -221,14 +222,14 @@ authoritative existing note) and link it before finishing.
 ### Writing a note
 
 ```sh
-curl -sk --fail-with-body --compressed -X POST "$NOTES_URL/v1/notes" \
+curl -sS --fail-with-body --compressed -X POST "$NOTES_URL/v1/notes" \
   -H "Authorization: $NOTES_AUTH_TOKEN" -H 'Content-Type: application/json' \
   -d '{
     "namespace": "notes",
     "title": "Notes search fuses strict/soft-OR FTS, title trigrams, and addendum FTS with graph expansion",
     "body": "Implemented in internal/notes/search.go (searchNotes CTE). Combines strict FTS (1.0), title pg_trgm word_similarity threshold 0.45 (1.0), strict addendum FTS (1.0), and soft-OR FTS over notes/addendums (0.5) via weighted RRF sum(weight/(60+rnk)). Punctuation [./:_-]+ is indexed split alongside originals. Active supersedes edges halve score (0.5x) and populate superseded_by.",
     "tags": ["architecture", "search", "postgres"],
-    "source": "workstation/antigravity"
+    "source": "devbox/agent"
   }'
 ```
 
@@ -242,21 +243,21 @@ Guidelines for high-signal notes:
   automatically (max 32 tags, max 64 bytes each). Useful tags: `architecture`,
   `runbook`, `gotcha`, `bugfix`, `decision`, `infra`, `handoff`, plus service or
   subsystem names.
-- **Set `source`** — identify machine and agent (e.g. `homelab/claude-code`,
-  `homelab/antigravity`) so provenance is clear.
+- **Set `source`** — identify machine and agent (e.g. `<host>/<agent>`)
+  so provenance is clear.
 
 ## 3. Namespaces
 
-Scope notes to a project, repo, or domain (`notes`, `taskmaster`, `infra`,
+Scope notes to a project, repo, or domain (`notes`, `backend`, `infra`,
 `postgres`, etc.) instead of dumping everything into `default`.
 
 Namespaces **must be registered before use** (prevents typos from splitting
 memory):
 
 ```sh
-curl -sk --fail-with-body --compressed -X POST "$NOTES_URL/v1/namespaces" \
+curl -sS --fail-with-body --compressed -X POST "$NOTES_URL/v1/namespaces" \
   -H "Authorization: $NOTES_AUTH_TOKEN" -H 'Content-Type: application/json' \
-  -d '{"name":"infra","description":"Homelab infrastructure, Docker networks, Caddy, WireGuard"}'
+  -d '{"name":"infra","description":"Infrastructure, containers, networking, and reverse-proxy config"}'
 ```
 
 `409 Conflict` just means it already exists — proceed. `list_namespaces` /
@@ -271,7 +272,7 @@ Linking lets one search return surrounding context in a single round trip.
 Whenever you create a note related to an existing note, link it right away:
 
 ```sh
-curl -sk --fail-with-body --compressed -X POST "$NOTES_URL/v1/edges" \
+curl -sS --fail-with-body --compressed -X POST "$NOTES_URL/v1/edges" \
   -H "Authorization: $NOTES_AUTH_TOKEN" -H 'Content-Type: application/json' \
   -d '{"from": 142, "to": 101, "relation": "part_of"}'
 ```
@@ -296,12 +297,12 @@ without pulling full bodies — then batch-hydrate only the nodes you need:
 
 ```sh
 # Lightweight cluster map (no bodies/addendums)
-curl -sk --fail-with-body --compressed \
+curl -sS --fail-with-body --compressed \
   -H "Authorization: $NOTES_AUTH_TOKEN" \
   "$NOTES_URL/v1/notes/101/graph?depth=2&view=summary"
 
 # Full content inlined (REST default when view is omitted)
-curl -sk --fail-with-body --compressed \
+curl -sS --fail-with-body --compressed \
   -H "Authorization: $NOTES_AUTH_TOKEN" \
   "$NOTES_URL/v1/notes/101/graph?depth=2&view=full"
 ```
@@ -313,9 +314,9 @@ append a dated addendum to the **single authoritative note** instead of
 creating a duplicate or copying the update across multiple notes:
 
 ```sh
-curl -sk --fail-with-body --compressed -X POST "$NOTES_URL/v1/notes/101/addendums" \
+curl -sS --fail-with-body --compressed -X POST "$NOTES_URL/v1/notes/101/addendums" \
   -H "Authorization: $NOTES_AUTH_TOKEN" -H 'Content-Type: application/json' \
-  -d '{"content":"Update 2026-11-30: NOPASSWD covers all of /bin, not just systemctl."}'
+  -d '{"content":"Update 2026-01-15: increased pgxpool MaxConns to 16 after benchmark testing."}'
 ```
 
 - The response returns the full updated note (with all addendums).
@@ -325,9 +326,9 @@ curl -sk --fail-with-body --compressed -X POST "$NOTES_URL/v1/notes/101/addendum
   else is rejected):
 
 ```sh
-curl -sk --fail-with-body --compressed -X PATCH "$NOTES_URL/v1/notes/101" \
+curl -sS --fail-with-body --compressed -X PATCH "$NOTES_URL/v1/notes/101" \
   -H "Authorization: $NOTES_AUTH_TOKEN" -H 'Content-Type: application/json' \
-  -d '{"tags":["deploy","sudo","runbook"]}'
+  -d '{"tags":["architecture","postgres","performance"]}'
 ```
 
 ### Consolidating bloated or fragmented notes
@@ -355,11 +356,11 @@ same topic, compact them into one clean note instead of letting context bloat:
 
 ```sh
 # Archive (soft-delete: hidden from default search, recoverable)
-curl -sk --fail-with-body --compressed -X DELETE \
+curl -sS --fail-with-body --compressed -X DELETE \
   -H "Authorization: $NOTES_AUTH_TOKEN" "$NOTES_URL/v1/notes/101"
 
 # Restore an archived note
-curl -sk --fail-with-body --compressed -X POST \
+curl -sS --fail-with-body --compressed -X POST \
   -H "Authorization: $NOTES_AUTH_TOKEN" "$NOTES_URL/v1/notes/101/restore"
 ```
 

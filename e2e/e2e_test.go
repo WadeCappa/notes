@@ -428,7 +428,7 @@ func TestMigrationIdempotency(t *testing.T) {
 		t.Fatalf("seeding legacy namespace: %v", err)
 	}
 	if err := pool.QueryRow(ctx,
-		`INSERT INTO notes (user_id, namespace_id, title, body, tags) VALUES ($1, $2, 'caddy-root.crt', 'Stored at security.pki.certificates via home-assistant', ARRAY['pki']) RETURNING note_id`,
+		`INSERT INTO notes (user_id, namespace_id, title, body, tags) VALUES ($1, $2, 'service-root.pem', 'Stored at app.tls.ca_bundle via worker-pool', ARRAY['pki']) RETURNING note_id`,
 		userAID, nsID,
 	).Scan(&noteID); err != nil {
 		t.Fatalf("seeding legacy note: %v", err)
@@ -443,13 +443,13 @@ func TestMigrationIdempotency(t *testing.T) {
 	// Verify legacy generated search did NOT split dotted identifier before migration.
 	var preMatch bool
 	if err := pool.QueryRow(ctx,
-		`SELECT search @@ websearch_to_tsquery('english', 'caddy certificate') FROM notes WHERE note_id = $1`,
+		`SELECT search @@ websearch_to_tsquery('english', 'service bundle') FROM notes WHERE note_id = $1`,
 		noteID,
 	).Scan(&preMatch); err != nil {
 		t.Fatalf("checking pre-migration tsvector: %v", err)
 	}
 	if preMatch {
-		t.Logf("note: pre-migration schema unexpectedly matched 'caddy certificate'")
+		t.Logf("note: pre-migration schema unexpectedly matched 'service bundle'")
 	}
 
 	// Apply migration TWICE to confirm full idempotency.
@@ -472,13 +472,13 @@ func TestMigrationIdempotency(t *testing.T) {
 
 	var postNoteMatch, postAddMatch bool
 	if err := pool.QueryRow(ctx,
-		`SELECT search @@ websearch_to_tsquery('english', 'caddy certificate') FROM notes WHERE note_id = $1`,
+		`SELECT search @@ websearch_to_tsquery('english', 'service bundle') FROM notes WHERE note_id = $1`,
 		noteID,
 	).Scan(&postNoteMatch); err != nil {
 		t.Fatalf("checking post-migration note search: %v", err)
 	}
 	if !postNoteMatch {
-		t.Fatalf("expected migrated notes.search to match 'caddy certificate' against security.pki.certificates")
+		t.Fatalf("expected migrated notes.search to match 'service bundle' against app.tls.ca_bundle")
 	}
 	if err := pool.QueryRow(ctx,
 		`SELECT search @@ websearch_to_tsquery('english', 'search go') FROM note_addendums WHERE note_id = $1`,
@@ -518,25 +518,25 @@ func TestSearchV2RecallViewsAndExplain(t *testing.T) {
 		t.Fatalf("MCP missing default ns: %+v", mcpDef)
 	}
 
-	srv.createNamespace(t, userAToken, "travel", "trips")
-	srv.createNamespace(t, userAToken, "finance", "money")
+	srv.createNamespace(t, userAToken, "releases", "deployments")
+	srv.createNamespace(t, userAToken, "storage", "backups")
 	srv.createNamespace(t, userAToken, "infra", "infrastructure")
-	srv.createNamespace(t, userAToken, "briefings", "daily briefs")
+	srv.createNamespace(t, userAToken, "scratch", "ephemeral notes")
 
-	travelPartial := srv.createNote(t, userAToken, "travel", "Tokyo trip", "January flight to Tokyo", nil, "e2e")
-	travelFull := srv.createNote(t, userAToken, "travel", "January travel trip", "Full January travel trip flight flying itinerary confirmed", nil, "e2e")
-	financeNote := srv.createNote(t, userAToken, "finance", "Monthly budget review", "Monthly rent and credit card budget review", nil, "e2e")
-	pkiNote := srv.createNote(t, userAToken, "infra", "caddy-root.crt", "Installed under security.pki.certificates via home-assistant", []string{"pki"}, "e2e")
+	releasePartial := srv.createNote(t, userAToken, "releases", "Staging rollout", "Canary deploy to staging", nil, "e2e")
+	releaseFull := srv.createNote(t, userAToken, "releases", "Deploy release pipeline", "Full deploy release pipeline canary rollback checklist confirmed", nil, "e2e")
+	storageNote := srv.createNote(t, userAToken, "storage", "Storage retention policy", "Monthly snapshot backup and retention policy", nil, "e2e")
+	pkiNote := srv.createNote(t, userAToken, "infra", "service-root.pem", "Installed under app.tls.ca_bundle via worker-pool", []string{"pki"}, "e2e")
 	if resp, raw := srv.doJSON(t, http.MethodPost, fmt.Sprintf("/v1/notes/%d/addendums", pkiNote), userAToken,
 		map[string]string{"content": "Refactored internal/notes/search.go helper"}); resp.StatusCode != http.StatusCreated {
 		t.Fatalf("adding addendum to pkiNote: status=%d body=%s", resp.StatusCode, string(raw))
 	}
 
 	bridgeSeed := srv.createNote(t, userAToken, "infra", "Bridge origin", "bridgeanchor durable anchor note", nil, "e2e")
-	briefingMid := srv.createNote(t, userAToken, "briefings", "Daily morning digest", "routine status summary midpoint note", nil, "cron")
-	beyondBriefing := srv.createNote(t, userAToken, "infra", "Beyond briefing", "reachable only via briefing note", nil, "e2e")
-	srv.linkNotes(t, userAToken, bridgeSeed, briefingMid, "relates_to")
-	srv.linkNotes(t, userAToken, briefingMid, beyondBriefing, "relates_to")
+	scratchMid := srv.createNote(t, userAToken, "scratch", "Daily scratch dump", "routine status summary midpoint note", nil, "script")
+	beyondScratch := srv.createNote(t, userAToken, "infra", "Beyond scratch", "reachable only via scratch note", nil, "e2e")
+	srv.linkNotes(t, userAToken, bridgeSeed, scratchMid, "relates_to")
+	srv.linkNotes(t, userAToken, scratchMid, beyondScratch, "relates_to")
 
 	supOld := srv.createNote(t, userAToken, "infra", "Proxy TLS config", "identicalproxy tls termination spec", nil, "e2e")
 	supNew := srv.createNote(t, userAToken, "infra", "Proxy TLS config", "identicalproxy tls termination spec", nil, "e2e")
@@ -564,24 +564,24 @@ func TestSearchV2RecallViewsAndExplain(t *testing.T) {
 		return out.Results
 	}
 
-	// 1. Soft-OR travel recall (partial matches, ranked behind full match).
-	travelHits := searchREST(map[string]any{"query": "January travel trip flight flying", "depth": 0, "limit": 10})
-	if len(travelHits) != 2 ||
-		model.NoteId(travelHits[0]["note_id"].(float64)) != travelFull ||
-		model.NoteId(travelHits[1]["note_id"].(float64)) != travelPartial {
-		t.Fatalf("unexpected travel soft-OR hits: %+v", travelHits)
+	// 1. Soft-OR release recall (partial matches, ranked behind full match).
+	releaseHits := searchREST(map[string]any{"query": "deploy release pipeline canary rollback", "depth": 0, "limit": 10})
+	if len(releaseHits) != 2 ||
+		model.NoteId(releaseHits[0]["note_id"].(float64)) != releaseFull ||
+		model.NoteId(releaseHits[1]["note_id"].(float64)) != releasePartial {
+		t.Fatalf("unexpected release soft-OR hits: %+v", releaseHits)
 	}
 
-	// 2. Soft-OR finance recall.
-	finHits := searchREST(map[string]any{"query": "spending rent budget credit card venmo expense loan", "depth": 0, "limit": 10})
-	if len(finHits) == 0 || model.NoteId(finHits[0]["note_id"].(float64)) != financeNote {
-		t.Fatalf("expected financeNote (%d) for soft-OR finance query, got %+v", financeNote, finHits)
+	// 2. Soft-OR storage recall.
+	storageHits := searchREST(map[string]any{"query": "archive snapshot backup retention storage compact prune", "depth": 0, "limit": 10})
+	if len(storageHits) == 0 || model.NoteId(storageHits[0]["note_id"].(float64)) != storageNote {
+		t.Fatalf("expected storageNote (%d) for soft-OR storage query, got %+v", storageNote, storageHits)
 	}
 
 	// 3. Identifier dot/slash split.
-	pkiHits := searchREST(map[string]any{"query": "caddy certificate", "depth": 0, "limit": 10, "view": "summary"})
+	pkiHits := searchREST(map[string]any{"query": "service bundle", "depth": 0, "limit": 10, "view": "summary"})
 	if len(pkiHits) == 0 || model.NoteId(pkiHits[0]["note_id"].(float64)) != pkiNote {
-		t.Fatalf("expected pkiNote (%d) for 'caddy certificate', got %+v", pkiNote, pkiHits)
+		t.Fatalf("expected pkiNote (%d) for 'service bundle', got %+v", pkiNote, pkiHits)
 	}
 	if _, hasBody := pkiHits[0]["body"]; hasBody {
 		t.Errorf("summary view must omit body")
@@ -592,7 +592,7 @@ func TestSearchV2RecallViewsAndExplain(t *testing.T) {
 	if int(pkiHits[0]["addendum_count"].(float64)) != 1 {
 		t.Errorf("addendum_count=%v, want 1", pkiHits[0]["addendum_count"])
 	}
-	if int(pkiHits[0]["body_bytes"].(float64)) != len("Installed under security.pki.certificates via home-assistant") {
+	if int(pkiHits[0]["body_bytes"].(float64)) != len("Installed under app.tls.ca_bundle via worker-pool") {
 		t.Errorf("body_bytes=%v, unexpected", pkiHits[0]["body_bytes"])
 	}
 	snippet, _ := pkiHits[0]["snippet"].(string)
@@ -600,27 +600,27 @@ func TestSearchV2RecallViewsAndExplain(t *testing.T) {
 		t.Errorf("expected non-empty snippet in summary view")
 	}
 	// Verify ts_headline highlights plain tokenized matches with << >> markers.
-	finSummary := searchREST(map[string]any{"query": "rent budget", "depth": 0, "limit": 10, "view": "summary"})
-	if len(finSummary) == 0 {
-		t.Fatalf("expected finance summary hit for 'rent budget'")
+	storageSummary := searchREST(map[string]any{"query": "snapshot retention", "depth": 0, "limit": 10, "view": "summary"})
+	if len(storageSummary) == 0 {
+		t.Fatalf("expected storage summary hit for 'snapshot retention'")
 	}
-	if finSnippet, _ := finSummary[0]["snippet"].(string); !strings.Contains(finSnippet, "<<") || !strings.Contains(finSnippet, ">>") {
-		t.Errorf("expected ts_headline snippet with << >> markers, got %q", finSnippet)
+	if storageSnippet, _ := storageSummary[0]["snippet"].(string); !strings.Contains(storageSnippet, "<<") || !strings.Contains(storageSnippet, ">>") {
+		t.Errorf("expected ts_headline snippet with << >> markers, got %q", storageSnippet)
 	}
 	addHits := searchREST(map[string]any{"query": "search go", "depth": 0, "limit": 10})
 	if len(addHits) == 0 || model.NoteId(addHits[0]["note_id"].(float64)) != pkiNote {
 		t.Fatalf("expected pkiNote (%d) for addendum 'search go', got %+v", pkiNote, addHits)
 	}
 
-	// 4. exclude_namespaces excludes briefings AND blocks 2-hop bridging.
+	// 4. exclude_namespaces excludes scratch AND blocks 2-hop bridging.
 	excludedHits := searchREST(map[string]any{
 		"query":              "bridgeanchor",
-		"exclude_namespaces": []string{"briefings"},
+		"exclude_namespaces": []string{"scratch"},
 		"depth":              3,
 		"limit":              10,
 	})
 	if len(excludedHits) != 1 || model.NoteId(excludedHits[0]["note_id"].(float64)) != bridgeSeed {
-		t.Fatalf("expected only bridgeSeed (%d) with briefings excluded, got %+v", bridgeSeed, excludedHits)
+		t.Fatalf("expected only bridgeSeed (%d) with scratch excluded, got %+v", bridgeSeed, excludedHits)
 	}
 	unfilteredHits := searchREST(map[string]any{
 		"query": "bridgeanchor",
@@ -629,12 +629,12 @@ func TestSearchV2RecallViewsAndExplain(t *testing.T) {
 	})
 	foundBeyond := false
 	for _, h := range unfilteredHits {
-		if model.NoteId(h["note_id"].(float64)) == beyondBriefing && int(h["depth"].(float64)) == 2 {
+		if model.NoteId(h["note_id"].(float64)) == beyondScratch && int(h["depth"].(float64)) == 2 {
 			foundBeyond = true
 		}
 	}
 	if !foundBeyond {
-		t.Fatalf("expected beyondBriefing at depth=2 without exclude_namespaces, got %+v", unfilteredHits)
+		t.Fatalf("expected beyondScratch at depth=2 without exclude_namespaces, got %+v", unfilteredHits)
 	}
 
 	// 5. Compact view vs full view + cycle safety (A -> B -> C -> A at depth=3).
@@ -721,12 +721,12 @@ func TestSearchV2RecallViewsAndExplain(t *testing.T) {
 	}
 
 	// 7. MCP search_notes parity check.
-	mcpTravel := srv.mcpCallTool(t, userAToken, 2, "search_notes", map[string]any{
-		"query": "January travel trip flight flying",
+	mcpRelease := srv.mcpCallTool(t, userAToken, 2, "search_notes", map[string]any{
+		"query": "deploy release pipeline canary rollback",
 		"depth": 0,
 	})
-	if mcpTravel.IsError || !strings.Contains(mcpTravel.Content[0].Text, "January flight to Tokyo") && !strings.Contains(mcpTravel.Content[0].Text, "Tokyo trip") {
-		t.Fatalf("MCP soft-OR travel search failed: %+v", mcpTravel)
+	if mcpRelease.IsError || !strings.Contains(mcpRelease.Content[0].Text, "Canary deploy to staging") && !strings.Contains(mcpRelease.Content[0].Text, "Staging rollout") {
+		t.Fatalf("MCP soft-OR release search failed: %+v", mcpRelease)
 	}
 
 	// 8. EXPLAIN check directly against Postgres 17 using exact searchNotes SQL.
@@ -760,7 +760,7 @@ func TestSearchV2RecallViewsAndExplain(t *testing.T) {
 	defer tx.Rollback(ctx)
 
 	rows, err := tx.Query(ctx, "EXPLAIN "+searchSQL,
-		"caddy certificate", nil, nil, false, 1, 10, userAID, nil, "caddy OR certificate", false, false)
+		"service bundle", nil, nil, false, 1, 10, userAID, nil, "service OR bundle", false, false)
 	if err != nil {
 		t.Fatalf("running EXPLAIN: %v", err)
 	}
@@ -799,7 +799,7 @@ func TestSearchV2RecallViewsAndExplain(t *testing.T) {
 			t.Fatalf("preparing GIN eligibility EXPLAIN tx: %v", err)
 		}
 		rows2, err := tx.Query(ctx, "EXPLAIN "+searchSQL,
-			"caddy certificate", nil, nil, false, 1, 10, userAID, nil, "caddy OR certificate", false, false)
+			"service bundle", nil, nil, false, 1, 10, userAID, nil, "service OR bundle", false, false)
 		if err != nil {
 			t.Fatalf("running EXPLAIN (GIN eligibility): %v", err)
 		}
@@ -1294,7 +1294,7 @@ func TestMCPStreamableHTTPFullFlow(t *testing.T) {
 
 	// create_namespace.
 	mustTool(11, userAToken, "create_namespace", map[string]any{"name": "work", "description": "durable work notes"})
-	mustTool(12, userAToken, "create_namespace", map[string]any{"name": "briefings", "description": "daily briefs"})
+	mustTool(12, userAToken, "create_namespace", map[string]any{"name": "scratch", "description": "ephemeral notes"})
 	mustTool(13, userBToken, "create_namespace", map[string]any{"name": "other", "description": "tenant B"})
 
 	// create_note.
@@ -1323,11 +1323,11 @@ func TestMCPStreamableHTTPFullFlow(t *testing.T) {
 		"tags":      []string{"ops"},
 		"source":    "mcp-e2e",
 	})
-	nBrief := createID(16, userAToken, map[string]any{
-		"namespace": "briefings",
-		"title":     "Daily deployguide brief",
-		"body":      "noisy daily briefing deployguide",
-		"source":    "cron",
+	nScratch := createID(16, userAToken, map[string]any{
+		"namespace": "scratch",
+		"title":     "Scratch deployguide dump",
+		"body":      "noisy ephemeral scratch deployguide",
+		"source":    "script",
 	})
 	nOther := createID(17, userBToken, map[string]any{
 		"namespace": "other",
@@ -1336,7 +1336,7 @@ func TestMCPStreamableHTTPFullFlow(t *testing.T) {
 	})
 
 	// list_namespaces after creates.
-	if text := mustTool(18, userAToken, "list_namespaces", nil); !strings.Contains(text, `"work"`) || !strings.Contains(text, `"briefings"`) {
+	if text := mustTool(18, userAToken, "list_namespaces", nil); !strings.Contains(text, `"work"`) || !strings.Contains(text, `"scratch"`) {
 		t.Fatalf("list_namespaces unexpected: %s", text)
 	}
 
@@ -1386,14 +1386,14 @@ func TestMCPStreamableHTTPFullFlow(t *testing.T) {
 	}
 	sSumText := mustTool(27, userAToken, "search_notes", map[string]any{
 		"query":              "deployguide",
-		"exclude_namespaces": []string{"briefings"},
+		"exclude_namespaces": []string{"scratch"},
 	})
-	if strings.Contains(sSumText, `"body"`) || strings.Contains(sSumText, fmt.Sprintf(`"note_id":%d`, nBrief)) {
+	if strings.Contains(sSumText, `"body"`) || strings.Contains(sSumText, fmt.Sprintf(`"note_id":%d`, nScratch)) {
 		t.Fatalf("search_notes default summary + exclude_namespaces unexpected: %s", sSumText)
 	}
 	sCompactText := mustTool(28, userAToken, "search_notes", map[string]any{
 		"query":              "deployguide",
-		"exclude_namespaces": []string{"briefings"},
+		"exclude_namespaces": []string{"scratch"},
 		"view":               "compact",
 		"depth":              1,
 	})
@@ -1419,7 +1419,7 @@ func TestMCPStreamableHTTPFullFlow(t *testing.T) {
 	}
 	sFullText := mustTool(29, userAToken, "search_notes", map[string]any{
 		"query":              "deployguide",
-		"exclude_namespaces": []string{"briefings"},
+		"exclude_namespaces": []string{"scratch"},
 		"view":               "full",
 		"depth":              1,
 	})

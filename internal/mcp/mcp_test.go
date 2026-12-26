@@ -546,7 +546,7 @@ func TestInitializeNotificationsAndPing(t *testing.T) {
 			if initRes.ServerInfo.Name != "notes" || initRes.ServerInfo.Version != "1.0.0" {
 				t.Fatalf("serverInfo = %+v, want notes/1.0.0", initRes.ServerInfo)
 			}
-			for _, snippet := range []string{"search_notes", "summary", "get_notes_batch", "exclude_namespaces", "briefings", "add_addendum", "consolidate_note"} {
+			for _, snippet := range []string{"search_notes", "summary", "get_notes_batch", "exclude_namespaces", "scratch", "add_addendum", "consolidate_note"} {
 				if !strings.Contains(initRes.Instructions, snippet) {
 					t.Errorf("instructions missing %q: %q", snippet, initRes.Instructions)
 				}
@@ -739,7 +739,7 @@ func TestAllFourteenToolsAndTenantScoping(t *testing.T) {
 	tr, _ = callTool(t, mux, userA, "search_notes", map[string]any{
 		"query":              "",
 		"namespaces":         []string{"ops"},
-		"exclude_namespaces": []string{"briefings"},
+		"exclude_namespaces": []string{"scratch"},
 		"tags":               []string{"deploy"},
 		"depth":              0,
 		"limit":              5,
@@ -749,7 +749,7 @@ func TestAllFourteenToolsAndTenantScoping(t *testing.T) {
 	_ = decodeToolJSON[map[string]any](t, tr)
 	gotSearch = backend.lastSearchParams[userA]
 	if gotSearch.Depth != 0 || gotSearch.Limit != 5 || gotSearch.View != "compact" || !gotSearch.IncludeArchived ||
-		!reflect.DeepEqual(gotSearch.ExcludeNamespaces, []string{"briefings"}) ||
+		!reflect.DeepEqual(gotSearch.ExcludeNamespaces, []string{"scratch"}) ||
 		!reflect.DeepEqual(gotSearch.Namespaces, []string{"ops"}) ||
 		!reflect.DeepEqual(gotSearch.Tags, []string{"deploy"}) {
 		t.Fatalf("explicit search params = %+v", gotSearch)

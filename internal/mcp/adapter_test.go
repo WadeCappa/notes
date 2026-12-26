@@ -209,17 +209,17 @@ func TestLiveAdapterEndToEnd(t *testing.T) {
 		t.Fatalf("search missing default = %s, want {\"results\":[]}", tr.Content[0].Text)
 	}
 
-	// Create note in default namespace (lazy EnsureDefault) and a briefings note.
+	// Create note in default namespace (lazy EnsureDefault) and a scratch note.
 	defaultNoteID, err := adapter.CreateNote(ctx, userA, "", "Default postgres config", "pool max conns 16", []string{"db"}, "chat")
 	if err != nil {
 		t.Fatalf("CreateNote(default): %v", err)
 	}
-	if _, err := adapter.CreateNamespace(ctx, userA, "briefings", "daily briefs"); err != nil {
-		t.Fatalf("CreateNamespace(briefings): %v", err)
+	if _, err := adapter.CreateNamespace(ctx, userA, "scratch", "ephemeral notes"); err != nil {
+		t.Fatalf("CreateNamespace(scratch): %v", err)
 	}
-	briefNoteID, err := adapter.CreateNote(ctx, userA, "briefings", "Daily briefing postgres", "daily noise", nil, "cron")
+	scratchNoteID, err := adapter.CreateNote(ctx, userA, "scratch", "Scratch postgres dump", "ephemeral noise", nil, "script")
 	if err != nil {
-		t.Fatalf("CreateNote(briefings): %v", err)
+		t.Fatalf("CreateNote(scratch): %v", err)
 	}
 
 	// Archive one note in ops to verify ListNamespaces counts.
@@ -236,7 +236,7 @@ func TestLiveAdapterEndToEnd(t *testing.T) {
 	}
 	if !reflect.DeepEqual(countsByName["ops"], [2]int{0, 1}) ||
 		!reflect.DeepEqual(countsByName["default"], [2]int{1, 0}) ||
-		!reflect.DeepEqual(countsByName["briefings"], [2]int{1, 0}) {
+		!reflect.DeepEqual(countsByName["scratch"], [2]int{1, 0}) {
 		t.Fatalf("unexpected namespace counts: %+v", countsByName)
 	}
 	if _, err := adapter.RestoreNote(ctx, userA, opsNoteID); err != nil {
@@ -268,10 +268,10 @@ func TestLiveAdapterEndToEnd(t *testing.T) {
 		t.Fatalf("empty batch response = (%+v, %+v), want {\"notes\":[]}", tr, rpcErr)
 	}
 
-	// SearchNotes with exclude_namespaces hides briefings note and defaults to summary view.
+	// SearchNotes with exclude_namespaces hides scratch note and defaults to summary view.
 	tr, rpcErr = callTool(t, mux, userA, "search_notes", map[string]any{
 		"query":              "postgres",
-		"exclude_namespaces": []string{"briefings"},
+		"exclude_namespaces": []string{"scratch"},
 	})
 	if rpcErr != nil || tr.IsError {
 		t.Fatalf("search_notes = (%+v, %+v)", tr, rpcErr)
@@ -288,9 +288,9 @@ func TestLiveAdapterEndToEnd(t *testing.T) {
 	if _, hasBody := searchMap.Results[0]["body"]; hasBody {
 		t.Fatalf("summary view unexpectedly included body: %s", tr.Content[0].Text)
 	}
-	// Verify briefNoteID is excluded even in browse mode.
+	// Verify scratchNoteID is excluded even in browse mode.
 	tr, rpcErr = callTool(t, mux, userA, "search_notes", map[string]any{
-		"exclude_namespaces": []string{"briefings"},
+		"exclude_namespaces": []string{"scratch"},
 		"view":               "full",
 	})
 	if rpcErr != nil || tr.IsError {
@@ -298,8 +298,8 @@ func TestLiveAdapterEndToEnd(t *testing.T) {
 	}
 	browseResp := decodeToolJSON[searchNotesResponse](t, tr)
 	for _, r := range browseResp.Results {
-		if r.NoteId == briefNoteID {
-			t.Fatalf("excluded briefing note %d appeared in browse results", briefNoteID)
+		if r.NoteId == scratchNoteID {
+			t.Fatalf("excluded scratch note %d appeared in browse results", scratchNoteID)
 		}
 	}
 

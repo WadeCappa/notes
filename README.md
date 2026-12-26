@@ -6,14 +6,12 @@ worked out in one session can be found again from another machine instead of
 being rediscovered.
 
 It is multi-tenant: every note, namespace and edge belongs to one user, and
-callers are identified by [authmaster](https://github.com/WadeCappa/authmaster),
-the same identity service taskmaster uses.
+callers are identified by [authmaster](https://github.com/WadeCappa/authmaster).
 
 Notes are **append-only**. A note's title and body never change; a correction is
-appended as a dated addendum, the same way a taskmaster task is never edited and
-grows addendums instead. An agent reading a note therefore sees what was
-believed when it was written *and* every revision since, which is usually the
-information it needs to decide whether to trust it.
+appended as a dated addendum instead of editing in place. An agent reading a
+note therefore sees what was believed when it was written *and* every revision
+since, which is usually the information it needs to decide whether to trust it.
 
 The service exposes **both** a REST API (paired with skills in `skills/`) and a
 stateless Streamable HTTP **MCP server** at `POST /mcp`. Clients that prefer
@@ -62,7 +60,7 @@ weighted **reciprocal rank fusion** (`sum(weight/(60+rnk))`):
 **Punctuation-split identifier indexing**: `notes.search` and
 `note_addendums.search` index `regexp_replace(..., '[./:_-]+', ' ', 'g')`
 alongside the original text, so dotted, slashed, colon-separated, or hyphenated
-identifiers (like `security.pki.certificates` or `internal/notes/search.go`)
+identifiers (like `app.tls.ca_bundle` or `internal/notes/search.go`)
 match individual English tokens as well as exact identifiers.
 
 **Graph expansion, `supersedes` demotion, and progressive disclosure**:
@@ -99,7 +97,7 @@ the content is current.
 Include `namespaces` scope which notes may seed directly, but deliberately do
 **not** scope expansion, so an edge can surface a relevant note from another
 project while ordinary results stay on-topic. `exclude_namespaces` (e.g.
-`["briefings"]`) applies everywhere — seeding, browse, expansion, and
+`["scratch"]`) applies everywhere — seeding, browse, expansion, and
 intermediate hops — so `depth >= 2` walks cannot bridge through excluded or
 archived notes. The *user* boundary always scopes seeding, expansion, and
 traversal alike.
@@ -123,28 +121,22 @@ traversal alike.
 
 ## Running it
 
-This project does **not** ship its own database. Postgres is the shared instance
-in `~/repos/postgres`, so the database here is provisioned once and then pointed
-at:
+This project does **not** require a bundled database. Point it at any Postgres
+17 instance after creating a role, database, and schema:
 
 ```sh
-# 1. give the service a role and database on the shared instance
-cd ~/repos/postgres
-./scripts/create-app-db.sh notes notes_db          # prints a connection URL
+# 1. provision a role and database on your Postgres instance, then apply schema.sql as a superuser
+psql "$POSTGRES_ADMIN_URL" -d notes_db < schema.sql
 
-# 2. create the tables in it
-docker compose exec -T postgres-central psql -U postgres -d notes_db < ~/repos/notes/schema.sql
-
-# 3. point this service at it and start
-cd ~/repos/notes
-cp .env.example .env            # put the connection URL in NOTES_POSTGRES_URL
+# 2. configure and start
+cp .env.example .env            # set NOTES_POSTGRES_URL (and NOTES_DOCKER_NETWORK if needed)
 mkdir -p snapshots              # create it yourself so you own it, not root
 docker compose up --build -d
 curl -sS --fail-with-body --compressed http://127.0.0.1:6200/healthz
 ```
 
 `schema.sql` deliberately does not `create database`, so it can be applied to a
-database provisioned by someone else. It is applied as a superuser, because the
+database provisioned externally. It is applied as a superuser, because the
 extensions need one; its last statement grants the database's owner the
 privileges the service needs, so the login role can actually use the tables it
 did not create.
@@ -155,8 +147,7 @@ For an existing Postgres 17 database created from an earlier `schema.sql`, apply
 the idempotent migration `migrations/001_search_efficiency.sql` as a superuser:
 
 ```sh
-cd ~/repos/postgres
-docker compose exec -T postgres-central psql -U postgres -d notes_db < ~/repos/notes/migrations/001_search_efficiency.sql
+psql "$POSTGRES_ADMIN_URL" -d notes_db < migrations/001_search_efficiency.sql
 ```
 
 It is safe to run repeatedly and safe inside a caller-managed transaction. It:
@@ -185,33 +176,27 @@ bundled-db down -v`.
 
 ### Dependencies on other projects
 
-authmaster must be reachable on the `homelab-internal` docker network, which
-`compose.yaml` joins as an external network (`docker network create
-homelab-internal`); that is how `authmaster:50051` and `postgres-central:5432`
-resolve. Override the auth address with `--auth-hostname`, and add
-`--auth-conn-secure` if that hop ever leaves the local bridge.
+authmaster must be reachable on the shared external Docker network configured by
+`NOTES_DOCKER_NETWORK` (default `notes-internal`; create once with `docker
+network create notes-internal`). Override the auth address with
+`NOTES_AUTH_HOSTNAME` / `--auth-hostname`, and add `--auth-conn-secure` if that
+hop ever leaves the local bridge.
 
-Postgres is **not** behind Caddy, and should not be: Caddy reverse-proxies HTTP,
-while Postgres speaks its own binary protocol over TCP. Container-to-container
-DNS on the shared network already routes it, with no extra hop to fail.
-
-The service runs as `${NOTES_UID:-1000}:${NOTES_GID:-100}` so snapshot files
+The service runs as `${NOTES_UID:-1000}:${NOTES_GID:-1000}` so snapshot files
 come out owned by you and can be copied elsewhere without sudo. If `id` shows
 different numbers, set `NOTES_UID`/`NOTES_GID` in `.env`.
 
-### Exposing it over WireGuard and TLS
+### Exposing it behind a reverse proxy and TLS
 
 `compose.yaml` binds to `127.0.0.1:6200`, so nothing reaches the service without
-going through something else first. Here that something else is Caddy, which
-publishes it on the WireGuard address:
+going through a reverse proxy or VPN tunnel first:
 
 ```
-https://<wireguard-ip>:12443 -> 127.0.0.1:6200
+https://<your-notes-host> -> 127.0.0.1:6200
 ```
 
-Caddy signs that endpoint with its own internal CA, so a client needs that CA
-trusted — or `curl -k`, which is fine over a tunnel that is already
-authenticated and encrypted.
+If your reverse proxy uses an internal CA, install that CA in your client trust
+store (or set `CURL_CA_BUNDLE`) so clients verify TLS certificates normally.
 
 Alternatively the service can serve HTTPS itself: uncomment the `./certs` mount
 and the two `--tls-*` flags in `compose.yaml`. Both flags must be given
@@ -227,8 +212,8 @@ curl -sS --fail-with-body --compressed \
   -H "Authorization: $NOTES_AUTH_TOKEN" http://127.0.0.1:6200/v1/namespaces
 ```
 
-`Authorization: Bearer <token>` is accepted too, but the token is what gets
-forwarded: authmaster looks its `tokens` rows up verbatim and stores no scheme.
+`Authorization: Bearer <token>` is accepted too; the `Bearer ` prefix is
+stripped before forwarding the bare token to the auth service.
 The token is resolved to a user id once per request in middleware (with a 60s
 in-process SHA-256 cache for successful validations; errors are never cached).
 Failures are distinguished on purpose:
@@ -348,7 +333,7 @@ The server exposes a stateless Streamable HTTP MCP endpoint (JSON-RPC 2.0) at
 {
   "mcpServers": {
     "notes": {
-      "url": "https://<your-notes-host>:12443/mcp",
+      "url": "https://<your-notes-host>/mcp",
       "headers": {
         "Authorization": "Bearer <token>"
       }
@@ -401,7 +386,7 @@ To restore — this rewrites every tenant's notes at once, so it is CLI-only and
 reachable with no HTTP credential at all, operator's included:
 
 ```sh
-docker compose run --rm notes --restore /var/lib/notes/snapshots/notes-20261130T003627Z.tar.gz
+docker compose run --rm notes --restore /var/lib/notes/snapshots/notes-YYYYMMDDTHHMMSSZ.tar.gz
 ```
 
 It verifies the manifest checksums and schema version first, and refuses to run
@@ -412,7 +397,7 @@ instead of looking freshly written. The sequences are advanced past the restored
 rows, and the search indexes rebuild themselves because they are generated
 columns.
 
-Tested end to end against the live deployment: truncating the store and
+Verified end to end: truncating the store and
 restoring brings back the notes, their addendums, the chronology, and search —
 including finding a note by text that exists only in one of its corrections.
 
@@ -448,16 +433,16 @@ cat > ~/.gemini/config/skills.json <<EOF
 EOF
 
 # 3. Environment
-export NOTES_URL=https://<your-notes-host>:12443
-export NOTES_AUTH_TOKEN=...      # from authmaster: authmaster/cmd/cli -cmd login
+export NOTES_URL=https://<your-notes-host>
+export NOTES_AUTH_TOKEN=...      # your authmaster token
 ```
 
 ## Adding semantic search later
 
 The service ships with keyword search only. That is a real limit: searching
 matches the words you wrote, so a query has to land near the original wording.
-"Deploy script needs sudo" will not be found by searching "privilege escalation
-in release tooling" — no shared words.
+"Release pipeline needs elevated permissions" will not be found by searching
+"privilege escalation in deploy tooling" — no shared words.
 
 Embeddings fix that by turning each note into a vector positioned so that
 similar *meaning* lands nearby, which makes a half-remembered query work.
@@ -469,7 +454,7 @@ When it is worth adding:
 
 1. **Pick a model.** Anthropic has no embeddings API. Options, roughly in order
    of how self-contained they are:
-   - **Ollama on this server** (`bge-m3`, 1024-dim, or `nomic-embed-text`,
+   - **Self-hosted Ollama** (`bge-m3`, 1024-dim, or `nomic-embed-text`,
      768-dim) — no API key, no egress, no per-note cost. Note writes are rare
      so CPU inference is fine. The natural fit here given everything else is
      self-hosted.

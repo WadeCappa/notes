@@ -28,11 +28,10 @@ import (
 )
 
 const (
-	TESTING_DEFAULT_POSTGRES_URL = "postgres://postgres:pass@postgres:5432/notes_db"
-	POSTGRES_URL_ENV             = "NOTES_POSTGRES_URL"
-	OPERATOR_TOKEN_ENV           = "NOTES_OPERATOR_TOKEN"
-	STARTUP_DB_TIMEOUT           = 60 * time.Second
-	SHUTDOWN_TIMEOUT             = 10 * time.Second
+	POSTGRES_URL_ENV   = "NOTES_POSTGRES_URL"
+	OPERATOR_TOKEN_ENV = "NOTES_OPERATOR_TOKEN"
+	STARTUP_DB_TIMEOUT = 60 * time.Second
+	SHUTDOWN_TIMEOUT   = 10 * time.Second
 )
 
 var (
@@ -65,7 +64,11 @@ func main() {
 	log.SetFlags(log.LstdFlags | log.LUTC)
 
 	// Resolved into the flag so every call site below keeps reading one value.
-	*postgresUrl = resolvePostgresUrl()
+	resolvedURL, err := resolvePostgresUrl()
+	if err != nil {
+		log.Fatalf("resolving postgres url: %v", err)
+	}
+	*postgresUrl = resolvedURL
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -213,8 +216,8 @@ func serve(server *http.Server) error {
 	if *tlsCertFile != "" || *tlsKeyFile != "" {
 		return fmt.Errorf("--tls-cert-file and --tls-key-file must be given together")
 	}
-	// Plain HTTP is the right default behind a terminating proxy or a
-	// WireGuard-only interface; TLS here is for talking straight to the service.
+	// Plain HTTP is the right default behind a terminating proxy or on a
+	// trusted private network; TLS here is for talking straight to the service.
 	log.Printf("serving plain HTTP; expose this only on a trusted network")
 	if err := server.ListenAndServe(); err != http.ErrServerClosed {
 		return err
@@ -222,22 +225,20 @@ func serve(server *http.Server) error {
 	return nil
 }
 
-// resolvePostgresUrl prefers an explicit flag, then the environment, then the
-// bundled-stack default.
+// resolvePostgresUrl prefers an explicit flag, then the environment.
 //
 // The environment matters more than it looks here: `docker compose run notes
 // --restore ...` REPLACES the command list from compose.yaml, so a URL passed
 // there as a flag silently disappears for exactly the one-shot invocations that
-// need it most, and the service then tries the default host instead. An env var
-// survives that.
-func resolvePostgresUrl() string {
-	if *postgresUrl != "" {
-		return *postgresUrl
+// need it most. An env var survives that.
+func resolvePostgresUrl() (string, error) {
+	if url := strings.TrimSpace(*postgresUrl); url != "" {
+		return url, nil
 	}
 	if url := strings.TrimSpace(os.Getenv(POSTGRES_URL_ENV)); url != "" {
-		return url
+		return url, nil
 	}
-	return TESTING_DEFAULT_POSTGRES_URL
+	return "", fmt.Errorf("postgres URL is required; set --postgresUrl or $%s", POSTGRES_URL_ENV)
 }
 
 // resolveOperatorToken prefers the environment so the token need never be

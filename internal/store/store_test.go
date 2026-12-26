@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -147,6 +148,17 @@ func TestBuildConfigRejectsInvalidURLs(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("malformed DSN error does not leak password", func(t *testing.T) {
+		const secret = "s3cr3t-p@ss-value"
+		_, err := buildConfig("postgres://user:" + secret + "@localhost:notaport/notes_db")
+		if err == nil {
+			t.Fatal("expected error for malformed DSN, got nil")
+		}
+		if strings.Contains(err.Error(), secret) {
+			t.Fatalf("buildConfig error leaked password: %v", err)
+		}
+	})
 }
 
 func TestNilPoolSafety(t *testing.T) {

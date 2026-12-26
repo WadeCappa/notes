@@ -1,8 +1,8 @@
 -- Applied to whichever database the connection is already on, rather than
 -- creating one. The database and its owning role are provisioned outside this
--- file -- by POSTGRES_DB on the bundled dev instance, or by
--- ~/repos/postgres/scripts/create-app-db.sh on the shared one -- so that the
--- service can be pointed at a central Postgres it does not administer.
+-- file -- by POSTGRES_DB on the bundled dev instance, or by an external
+-- provisioning script on a shared instance -- so that the service can be
+-- pointed at a Postgres it does not administer.
 
 -- trigram matching, used to catch near-misses and typos in note titles that
 -- full-text search alone would drop
@@ -81,7 +81,7 @@ create table notes (
 	-- title outranks body outranks tags when ts_rank_cd scores a match.
 	-- Punctuation-split copies of title and body are indexed alongside the
 	-- originals so dotted/slashed/hyphenated identifiers (like
-	-- security.pki.certificates, home-assistant, or internal/notes/search.go)
+	-- app.tls.ca_bundle, worker-pool, or internal/notes/search.go)
 	-- match their individual English tokens instead of collapsing into single
 	-- host/file lexemes.
 	-- array_to_tsvector is used for tags rather than to_tsvector over a joined
@@ -128,8 +128,7 @@ create table note_edges (
 create index edge_by_dst on note_edges (dst_note_id, relation);
 
 -- Corrections and additions to a note, append-only. A note's title and body are
--- immutable, so this is the only way its content grows -- the same shape as
--- taskmaster's addendums, where a task is never edited either.
+-- immutable, so this is the only way its content grows.
 --
 -- The point is chronological: an agent reading a note sees what was believed
 -- when it was written and every revision since, each dated, rather than a

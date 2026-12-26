@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -26,19 +27,30 @@ type Pool struct {
 	pool *pgxpool.Pool
 }
 
+func sanitizeParseErr(err error) error {
+	var pce *pgconn.ParseConfigError
+	if errors.As(err, &pce) {
+		if inner := pce.Unwrap(); inner != nil {
+			return fmt.Errorf("invalid connection string: %w", inner)
+		}
+		return errors.New("invalid connection string")
+	}
+	return err
+}
+
 // buildConfig parses postgresUrl with pgxpool.ParseConfig and applies service
 // defaults only for pool settings not explicitly provided in postgresUrl.
 func buildConfig(postgresUrl string) (*pgxpool.Config, error) {
 	cfg, err := pgxpool.ParseConfig(postgresUrl)
 	if err != nil {
-		return nil, fmt.Errorf("parsing postgres url: %w", err)
+		return nil, fmt.Errorf("parsing postgres url: %w", sanitizeParseErr(err))
 	}
 	// pgxpool.ParseConfig removes pool_* keys from RuntimeParams, so re-parse
 	// with pgx.ParseConfig to distinguish explicit settings (including zero)
 	// from pgxpool's built-in defaults.
 	raw, err := pgx.ParseConfig(postgresUrl)
 	if err != nil {
-		return nil, fmt.Errorf("parsing postgres url params: %w", err)
+		return nil, fmt.Errorf("parsing postgres url params: %w", sanitizeParseErr(err))
 	}
 	params := raw.RuntimeParams
 	if _, ok := params["pool_max_conns"]; !ok {

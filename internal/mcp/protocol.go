@@ -21,7 +21,7 @@ const (
 	serverVersion          = "1.0.0"
 
 	serverInstructions = "search_notes defaults to summary view to minimize tokens; call get_notes_batch to hydrate relevant hits.\n" +
-		"Pass exclude_namespaces: [\"briefings\"] to avoid daily briefing noise when searching durable facts.\n" +
+		"Pass exclude_namespaces (e.g. [\"scratch\"]) to filter out noisy ephemeral namespaces when searching durable facts.\n" +
 		"Append corrections with add_addendum, or replace bloated notes atomically with consolidate_note."
 )
 

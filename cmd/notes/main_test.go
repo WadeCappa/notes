@@ -241,3 +241,26 @@ func TestBuildAuthenticator(t *testing.T) {
 		}
 	})
 }
+
+func TestResolvePostgresUrlRequiresConfig(t *testing.T) {
+	origFlag := *postgresUrl
+	t.Cleanup(func() { *postgresUrl = origFlag })
+
+	*postgresUrl = ""
+	t.Setenv(POSTGRES_URL_ENV, "")
+	if _, err := resolvePostgresUrl(); err == nil {
+		t.Fatal("expected error when both --postgresUrl and NOTES_POSTGRES_URL are unset")
+	}
+
+	t.Setenv(POSTGRES_URL_ENV, "postgres://user:secret@localhost:5432/notes")
+	got, err := resolvePostgresUrl()
+	if err != nil || got != "postgres://user:secret@localhost:5432/notes" {
+		t.Fatalf("resolvePostgresUrl() from env = (%q, %v)", got, err)
+	}
+
+	*postgresUrl = "postgres://flag@localhost:5432/notes"
+	got, err = resolvePostgresUrl()
+	if err != nil || got != "postgres://flag@localhost:5432/notes" {
+		t.Fatalf("resolvePostgresUrl() from flag = (%q, %v)", got, err)
+	}
+}

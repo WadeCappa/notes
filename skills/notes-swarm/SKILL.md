@@ -43,7 +43,7 @@ prints the server's `{"error", "hint"}` JSON body on 4xx/5xx while still exiting
 non-zero, and `--compressed` enables HTTP gzip transparently.
 
 ```sh
-curl -sk --fail-with-body --compressed "$NOTES_URL/healthz"
+curl -sS --fail-with-body --compressed "$NOTES_URL/healthz"
 ```
 
 All swarm coordination lives in a dedicated **`swarm`** namespace so transient
@@ -52,7 +52,7 @@ exits non-zero printing HTTP `409 Conflict` / `"already exists"`, `swarm` is
 already registered and you can proceed:
 
 ```sh
-curl -sk --fail-with-body --compressed -X POST "$NOTES_URL/v1/namespaces" \
+curl -sS --fail-with-body --compressed -X POST "$NOTES_URL/v1/namespaces" \
   -H "Authorization: $NOTES_AUTH_TOKEN" -H 'Content-Type: application/json' \
   -d '{"name":"swarm","description":"Active multi-agent swarm boards, resource claims, and coordination"}'
 ```
@@ -62,7 +62,7 @@ curl -sk --fail-with-body --compressed -X POST "$NOTES_URL/v1/namespaces" \
 | concept | convention |
 |---|---|
 | `swarm_id` | Short unique slug for this fan-out run, e.g. `s-20261129-auth` (keep under 32 chars; tag limit is 64 bytes). |
-| `agent_id` | Unique name per agent, e.g. `lead`, `worker-api`, `worker-ui`, `claude-1`, `agy-2`. Set `"source": "<agent_id>"` on every note and prefix addendums with `[<agent_id>]`. |
+| `agent_id` | Unique name per agent, e.g. `lead`, `worker-api`, `worker-ui`, `agent-1`, `agent-2`. Set `"source": "<agent_id>"` on every note and prefix addendums with `[<agent_id>]`. |
 | Active vs. released | **Unarchived note = active.** Archiving (`archive_note` / `DELETE /v1/notes/{id}`) immediately hides a claim from default search (`include_archived: false`) while preserving the audit trail. |
 | Race tie-breaker | Postgres assigns `note_id` from a strict monotonic sequence. When two agents claim the same resource simultaneously, **the lowest active `note_id` wins deterministically.** |
 
@@ -75,12 +75,12 @@ Before spawning workers or fanning out tasks:
 2. **Create a Swarm Board note** in namespace `swarm`:
 
 ```sh
-curl -sk --fail-with-body --compressed -X POST "$NOTES_URL/v1/notes" \
+curl -sS --fail-with-body --compressed -X POST "$NOTES_URL/v1/notes" \
   -H "Authorization: $NOTES_AUTH_TOKEN" -H 'Content-Type: application/json' \
   -d '{
     "namespace": "swarm",
     "title": "Swarm board: refactor search filters and roll notes container (s-20261129-search)",
-    "body": "swarm_id: s-20261129-search\nrepo: /home/user/repos/notes\nlead: lead\nttl_minutes: 15\n\nWorkstreams:\n- [ ] task-query: update search SQL in internal/notes/search.go\n- [ ] task-tests: add search filter unit tests in internal/notes/\n- [ ] task-roll: rebuild and roll docker compose service notes (ONLY after code claims release)\n\nShared constraints:\n- Claim every file/dir before editing.\n- Only one agent rolls docker compose; do not roll concurrently.\n- Reference memory notes: #104, #112.",
+    "body": "swarm_id: s-20261129-search\nrepo: /path/to/notes\nlead: lead\nttl_minutes: 15\n\nWorkstreams:\n- [ ] task-query: update search SQL in internal/notes/search.go\n- [ ] task-tests: add search filter unit tests in internal/notes/\n- [ ] task-roll: rebuild and roll docker compose service notes (ONLY after code claims release)\n\nShared constraints:\n- Claim every file/dir before editing.\n- Only one agent rolls docker compose; do not roll concurrently.\n- Reference memory notes: #104, #112.",
     "tags": ["swarm", "board", "s-20261129-search", "repo-notes"],
     "source": "lead"
   }'
@@ -108,7 +108,7 @@ mutate shared git/deploy state without holding a verified claim.**
   - Applying database migrations (`CLAIM: op db-migrate <db>`)
   - Committing, rebasing, or switching branches in a shared git worktree
     (`CLAIM: op git-write <repo>`)
-  - Restarting a systemd service, Caddy/proxy reload, or binding a shared port
+  - Restarting a systemd service, reverse-proxy reload, or binding a shared port
 - **Tasks / workstreams** (`kind-task`): claim a workstream from the board so
   two workers do not implement the same subtask.
 
@@ -123,12 +123,12 @@ important in MCP `search_notes`, which defaults to `"summary"`):
 
 ```sh
 # Active claims in this swarm
-curl -sk --fail-with-body --compressed -X POST "$NOTES_URL/v1/search" \
+curl -sS --fail-with-body --compressed -X POST "$NOTES_URL/v1/search" \
   -H "Authorization: $NOTES_AUTH_TOKEN" -H 'Content-Type: application/json' \
   -d '{"query":"","namespaces":["swarm"],"tags":["s-20261129-search","claim"],"limit":100,"view":"full"}'
 
 # Also check cross-session claims on the same repo or service when relevant
-curl -sk --fail-with-body --compressed -X POST "$NOTES_URL/v1/search" \
+curl -sS --fail-with-body --compressed -X POST "$NOTES_URL/v1/search" \
   -H "Authorization: $NOTES_AUTH_TOKEN" -H 'Content-Type: application/json' \
   -d '{"query":"","namespaces":["swarm"],"tags":["claim","repo-notes"],"limit":100,"view":"full"}'
 ```
@@ -152,7 +152,7 @@ If another agent already holds a non-stale overlapping claim:
 File edit claim example:
 
 ```sh
-curl -sk --fail-with-body --compressed -X POST "$NOTES_URL/v1/notes" \
+curl -sS --fail-with-body --compressed -X POST "$NOTES_URL/v1/notes" \
   -H "Authorization: $NOTES_AUTH_TOKEN" -H 'Content-Type: application/json' \
   -d '{
     "namespace": "swarm",
@@ -166,7 +166,7 @@ curl -sk --fail-with-body --compressed -X POST "$NOTES_URL/v1/notes" \
 Docker / pod rollout claim example:
 
 ```sh
-curl -sk --fail-with-body --compressed -X POST "$NOTES_URL/v1/notes" \
+curl -sS --fail-with-body --compressed -X POST "$NOTES_URL/v1/notes" \
   -H "Authorization: $NOTES_AUTH_TOKEN" -H 'Content-Type: application/json' \
   -d '{
     "namespace": "swarm",
@@ -180,7 +180,7 @@ curl -sk --fail-with-body --compressed -X POST "$NOTES_URL/v1/notes" \
 Link the claim to the Swarm Board (`part_of`) so the board graph tracks it:
 
 ```sh
-curl -sk --fail-with-body --compressed -X POST "$NOTES_URL/v1/edges" \
+curl -sS --fail-with-body --compressed -X POST "$NOTES_URL/v1/edges" \
   -H "Authorization: $NOTES_AUTH_TOKEN" -H 'Content-Type: application/json' \
   -d '{"from": <claim_note_id>, "to": <board_note_id>, "relation": "part_of"}'
 ```
@@ -198,11 +198,11 @@ at the same time, both claims will appear in the result:
   archive your losing claim:
 
 ```sh
-curl -sk --fail-with-body --compressed -X POST "$NOTES_URL/v1/notes/<my_claim_id>/addendums" \
+curl -sS --fail-with-body --compressed -X POST "$NOTES_URL/v1/notes/<my_claim_id>/addendums" \
   -H "Authorization: $NOTES_AUTH_TOKEN" -H 'Content-Type: application/json' \
   -d '{"content":"[worker-api] Yielded to lower claim #<winner_id>."}'
 
-curl -sk --fail-with-body --compressed -X DELETE "$NOTES_URL/v1/notes/<my_claim_id>" \
+curl -sS --fail-with-body --compressed -X DELETE "$NOTES_URL/v1/notes/<my_claim_id>" \
   -H "Authorization: $NOTES_AUTH_TOKEN"
 ```
 
@@ -213,7 +213,7 @@ addendum. This refreshes `last_activity_time` so peers know you are still
 active and see your progress:
 
 ```sh
-curl -sk --fail-with-body --compressed -X POST "$NOTES_URL/v1/notes/<my_claim_id>/addendums" \
+curl -sS --fail-with-body --compressed -X POST "$NOTES_URL/v1/notes/<my_claim_id>/addendums" \
   -H "Authorization: $NOTES_AUTH_TOKEN" -H 'Content-Type: application/json' \
   -d '{"content":"[worker-api] Heartbeat: edit done, running go test ./... (~2m left)."}'
 ```
@@ -224,11 +224,11 @@ The moment your edit or rollout completes (or if you abort), append the outcome
 and archive the claim so blocked peers can proceed immediately:
 
 ```sh
-curl -sk --fail-with-body --compressed -X POST "$NOTES_URL/v1/notes/<my_claim_id>/addendums" \
+curl -sS --fail-with-body --compressed -X POST "$NOTES_URL/v1/notes/<my_claim_id>/addendums" \
   -H "Authorization: $NOTES_AUTH_TOKEN" -H 'Content-Type: application/json' \
   -d '{"content":"[worker-api] RELEASED: updated search.go (lines 52-147), go test ./... green."}'
 
-curl -sk --fail-with-body --compressed -X DELETE "$NOTES_URL/v1/notes/<my_claim_id>" \
+curl -sS --fail-with-body --compressed -X DELETE "$NOTES_URL/v1/notes/<my_claim_id>" \
   -H "Authorization: $NOTES_AUTH_TOKEN"
 ```
 
@@ -276,7 +276,7 @@ same files and hitting the same dead ends.
   `POST /v1/notes/batch`):
 
 ```sh
-curl -sk --fail-with-body --compressed -X POST "$NOTES_URL/v1/search" \
+curl -sS --fail-with-body --compressed -X POST "$NOTES_URL/v1/search" \
   -H "Authorization: $NOTES_AUTH_TOKEN" -H 'Content-Type: application/json' \
   -d '{"query":"","namespaces":["swarm"],"tags":["s-20261129-search"],"limit":50,"view":"summary"}'
 ```
@@ -295,7 +295,7 @@ curl -sk --fail-with-body --compressed -X POST "$NOTES_URL/v1/search" \
   `view=full` to inline every body and addendum:
 
 ```sh
-curl -sk --fail-with-body --compressed \
+curl -sS --fail-with-body --compressed \
   -H "Authorization: $NOTES_AUTH_TOKEN" \
   "$NOTES_URL/v1/notes/<board_note_id>/graph?depth=2&view=summary"
 ```
@@ -313,11 +313,11 @@ When the swarm's goal is complete:
    `handoff`/`blocker`/`finding` notes in `swarm`):
 
 ```sh
-curl -sk --fail-with-body --compressed -X POST "$NOTES_URL/v1/notes/<board_note_id>/addendums" \
+curl -sS --fail-with-body --compressed -X POST "$NOTES_URL/v1/notes/<board_note_id>/addendums" \
   -H "Authorization: $NOTES_AUTH_TOKEN" -H 'Content-Type: application/json' \
   -d '{"content":"[lead] COMPLETE: all workstreams finished, notes container rolled and healthy. Durable notes written: #210, #211."}'
 
-curl -sk --fail-with-body --compressed -X DELETE "$NOTES_URL/v1/notes/<board_note_id>" \
+curl -sS --fail-with-body --compressed -X DELETE "$NOTES_URL/v1/notes/<board_note_id>" \
   -H "Authorization: $NOTES_AUTH_TOKEN"
 ```
 

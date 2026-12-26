@@ -1,9 +1,10 @@
 # Build stage
 FROM golang:1.26 AS build
 
+WORKDIR /src
 COPY . .
 
-RUN go build -ldflags="-linkmode external -extldflags -static" -tags netgo -o /app/build ./cmd/notes/main.go
+RUN go build -mod=vendor -trimpath -ldflags="-linkmode external -extldflags -static" -tags netgo -o /app/build ./cmd/notes/main.go
 
 # Deploy stage
 FROM scratch

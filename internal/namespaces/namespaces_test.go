@@ -62,16 +62,16 @@ func TestNamespaceJSONSerialization(t *testing.T) {
 			name: "nonzero active and archived counts",
 			ns: Namespace{
 				NamespaceId:   102,
-				Name:          "fitness",
-				Description:   "workouts",
+				Name:          "backend",
+				Description:   "service notes",
 				CreatedTime:   created,
 				NoteCount:     7,
 				ArchivedCount: 3,
 			},
 			want: map[string]any{
 				"namespace_id":   float64(102),
-				"name":           "fitness",
-				"description":    "workouts",
+				"name":           "backend",
+				"description":    "service notes",
 				"created_time":   "2026-12-26T05:00:00Z",
 				"note_count":     float64(7),
 				"archived_count": float64(3),
@@ -130,13 +130,13 @@ func TestDedupeNames(t *testing.T) {
 
 func TestResolveFilterMap(t *testing.T) {
 	found := map[string]model.NamespaceId{
-		"fitness": 101,
+		"backend": 101,
 		"infra":   102,
 		"archive": 103,
 	}
 	foundWithDefault := map[string]model.NamespaceId{
 		"default": 100,
-		"fitness": 101,
+		"backend": 101,
 	}
 
 	cases := []struct {
@@ -165,19 +165,19 @@ func TestResolveFilterMap(t *testing.T) {
 		{
 			name:      "duplicate default missing yields emptyMatch",
 			include:   []string{DefaultName, DefaultName},
-			exclude:   []string{"fitness"},
+			exclude:   []string{"backend"},
 			found:     found,
 			wantEmpty: true,
 		},
 		{
-			name:    "fitness and missing default returns fitness only",
-			include: []string{"fitness", DefaultName},
+			name:    "backend and missing default returns backend only",
+			include: []string{"backend", DefaultName},
 			found:   found,
 			wantInc: []model.NamespaceId{101},
 		},
 		{
 			name:    "default present is resolved and deduplicated",
-			include: []string{DefaultName, "fitness", DefaultName},
+			include: []string{DefaultName, "backend", DefaultName},
 			found:   foundWithDefault,
 			wantInc: []model.NamespaceId{100, 101},
 		},
@@ -190,7 +190,7 @@ func TestResolveFilterMap(t *testing.T) {
 		},
 		{
 			name:        "multiple missing deduplicated in order",
-			include:     []string{"fitness", "beta", "beta", "alpha"},
+			include:     []string{"backend", "beta", "beta", "alpha"},
 			found:       found,
 			wantStatus:  http.StatusBadRequest,
 			wantErrPart: "[beta alpha]",
@@ -218,7 +218,7 @@ func TestResolveFilterMap(t *testing.T) {
 		},
 		{
 			name:    "include and exclude preserve order and deduplicate independently",
-			include: []string{"infra", "fitness", "infra"},
+			include: []string{"infra", "backend", "infra"},
 			exclude: []string{"archive", "missing", "infra", "archive"},
 			found:   found,
 			wantInc: []model.NamespaceId{102, 101},
@@ -292,7 +292,7 @@ func TestNamespaceHandlersValidation(t *testing.T) {
 		{
 			name:       "missing user context",
 			withUser:   false,
-			body:       `{"name":"fitness"}`,
+			body:       `{"name":"backend"}`,
 			wantStatus: http.StatusInternalServerError,
 		},
 		{
@@ -304,7 +304,7 @@ func TestNamespaceHandlersValidation(t *testing.T) {
 		{
 			name:       "unknown field rejected",
 			withUser:   true,
-			body:       `{"name":"fitness","extra":true}`,
+			body:       `{"name":"backend","extra":true}`,
 			wantStatus: http.StatusBadRequest,
 		},
 		{
@@ -385,13 +385,13 @@ func TestLiveNamespacesCountsAndResolveFilterNames(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateNamespace(userA, empty): %v", err)
 	}
-	userAFitness, err := db.CreateNamespace(ctx, userA, "fitness", "workouts")
+	userABackend, err := db.CreateNamespace(ctx, userA, "backend", "service notes")
 	if err != nil {
-		t.Fatalf("CreateNamespace(userA, fitness): %v", err)
+		t.Fatalf("CreateNamespace(userA, backend): %v", err)
 	}
-	userBFitness, err := db.CreateNamespace(ctx, userB, "fitness", "other user")
+	userBBackend, err := db.CreateNamespace(ctx, userB, "backend", "other user")
 	if err != nil {
-		t.Fatalf("CreateNamespace(userB, fitness): %v", err)
+		t.Fatalf("CreateNamespace(userB, backend): %v", err)
 	}
 	userBSecret, err := db.CreateNamespace(ctx, userB, "secret", "private")
 	if err != nil {
@@ -411,12 +411,12 @@ func TestLiveNamespacesCountsAndResolveFilterNames(t *testing.T) {
 			t.Fatalf("inserting note %q: %v", title, err)
 		}
 	}
-	insertNote(userA, userAFitness, "active 1", false)
-	insertNote(userA, userAFitness, "active 2", false)
-	insertNote(userA, userAFitness, "archived 1", true)
-	insertNote(userB, userBFitness, "other active 1", false)
-	insertNote(userB, userBFitness, "other active 2", false)
-	insertNote(userB, userBFitness, "other archived 1", true)
+	insertNote(userA, userABackend, "active 1", false)
+	insertNote(userA, userABackend, "active 2", false)
+	insertNote(userA, userABackend, "archived 1", true)
+	insertNote(userB, userBBackend, "other active 1", false)
+	insertNote(userB, userBBackend, "other active 2", false)
+	insertNote(userB, userBBackend, "other archived 1", true)
 
 	// Verify GET /v1/namespaces counts and multi-tenant isolation.
 	req = httptest.NewRequest(http.MethodGet, "/v1/namespaces", nil)
@@ -433,11 +433,12 @@ func TestLiveNamespacesCountsAndResolveFilterNames(t *testing.T) {
 	if len(resp.Namespaces) != 2 {
 		t.Fatalf("got %d namespaces, want 2: %+v", len(resp.Namespaces), resp.Namespaces)
 	}
-	if resp.Namespaces[0].NamespaceId != userAEmpty || resp.Namespaces[0].NoteCount != 0 || resp.Namespaces[0].ArchivedCount != 0 {
-		t.Fatalf("empty namespace = %+v, want id=%d note_count=0 archived_count=0", resp.Namespaces[0], userAEmpty)
+	// Ordered alphabetically by name: "backend" before "empty".
+	if resp.Namespaces[0].NamespaceId != userABackend || resp.Namespaces[0].NoteCount != 2 || resp.Namespaces[0].ArchivedCount != 1 {
+		t.Fatalf("backend namespace = %+v, want id=%d note_count=2 archived_count=1", resp.Namespaces[0], userABackend)
 	}
-	if resp.Namespaces[1].NamespaceId != userAFitness || resp.Namespaces[1].NoteCount != 2 || resp.Namespaces[1].ArchivedCount != 1 {
-		t.Fatalf("fitness namespace = %+v, want id=%d note_count=2 archived_count=1", resp.Namespaces[1], userAFitness)
+	if resp.Namespaces[1].NamespaceId != userAEmpty || resp.Namespaces[1].NoteCount != 0 || resp.Namespaces[1].ArchivedCount != 0 {
+		t.Fatalf("empty namespace = %+v, want id=%d note_count=0 archived_count=0", resp.Namespaces[1], userAEmpty)
 	}
 
 	userBList, err := db.GetNamespaces(ctx, userB)
@@ -448,10 +449,10 @@ func TestLiveNamespacesCountsAndResolveFilterNames(t *testing.T) {
 		t.Fatalf("userB namespaces = %+v, unexpected counts", userBList)
 	}
 
-	// ["fitness", "default"] when default doesn't exist yet -> [userAFitness].
-	inc, exc, emptyMatch, err = db.ResolveFilterNames(ctx, userA, []string{"fitness", DefaultName}, nil)
-	if err != nil || emptyMatch || exc != nil || !reflect.DeepEqual(inc, []model.NamespaceId{userAFitness}) {
-		t.Fatalf("ResolveFilterNames([fitness, default]) = (%v, %v, %v, %v)", inc, exc, emptyMatch, err)
+	// ["backend", "default"] when default doesn't exist yet -> [userABackend].
+	inc, exc, emptyMatch, err = db.ResolveFilterNames(ctx, userA, []string{"backend", DefaultName}, nil)
+	if err != nil || emptyMatch || exc != nil || !reflect.DeepEqual(inc, []model.NamespaceId{userABackend}) {
+		t.Fatalf("ResolveFilterNames([backend, default]) = (%v, %v, %v, %v)", inc, exc, emptyMatch, err)
 	}
 
 	// Other tenant's namespace in include -> 400 (does not leak existence).
@@ -468,8 +469,8 @@ func TestLiveNamespacesCountsAndResolveFilterNames(t *testing.T) {
 	}
 
 	// Mixed include + exclude resolved in one query with dedup.
-	inc, exc, emptyMatch, err = db.ResolveFilterNames(ctx, userA, []string{"fitness", "fitness"}, []string{"empty", "secret", "empty"})
-	if err != nil || emptyMatch || !reflect.DeepEqual(inc, []model.NamespaceId{userAFitness}) || !reflect.DeepEqual(exc, []model.NamespaceId{userAEmpty}) {
+	inc, exc, emptyMatch, err = db.ResolveFilterNames(ctx, userA, []string{"backend", "backend"}, []string{"empty", "secret", "empty"})
+	if err != nil || emptyMatch || !reflect.DeepEqual(inc, []model.NamespaceId{userABackend}) || !reflect.DeepEqual(exc, []model.NamespaceId{userAEmpty}) {
 		t.Fatalf("ResolveFilterNames(mixed) = (%v, %v, %v, %v)", inc, exc, emptyMatch, err)
 	}
 
