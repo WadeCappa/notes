@@ -10,10 +10,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/WadeCappa/authmaster/pkg/go/authmaster/v1"
 	"github.com/WadeCappa/notes/internal/auth"
 	"github.com/WadeCappa/notes/internal/snapshot"
+	"google.golang.org/grpc"
 )
 
 type stubAuthenticator struct {
@@ -164,6 +168,76 @@ func TestBuildHandlerWiring(t *testing.T) {
 		noOpHandler.ServeHTTP(rec, req)
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("disabled snapshots with user token: status = %d, want 404", rec.Code)
+		}
+	})
+}
+
+type fakeAuthmasterClient struct {
+	authmaster.AuthmasterClient
+	calls atomic.Int64
+}
+
+func (f *fakeAuthmasterClient) TestAuth(_ context.Context, _ *authmaster.TestAuthRequest, _ ...grpc.CallOption) (*authmaster.TestAuthResponse, error) {
+	f.calls.Add(1)
+	return &authmaster.TestAuthResponse{UserId: 777}, nil
+}
+
+func TestBuildAuthenticator(t *testing.T) {
+	t.Run("negative TTL is rejected", func(t *testing.T) {
+		if _, err := buildAuthenticator(&fakeAuthmasterClient{}, -time.Second); err == nil {
+			t.Fatal("expected error for negative TTL, got nil")
+		}
+	})
+
+	t.Run("positive TTL caches successful validations", func(t *testing.T) {
+		client := &fakeAuthmasterClient{}
+		a, err := buildAuthenticator(client, auth.DefaultCacheTTL)
+		if err != nil {
+			t.Fatalf("buildAuthenticator: %v", err)
+		}
+		for range 2 {
+			id, err := a.GetUserId(context.Background(), "Bearer tok-a")
+			if err != nil || id != 777 {
+				t.Fatalf("GetUserId = (%d, %v), want (777, nil)", id, err)
+			}
+		}
+		if got := client.calls.Load(); got != 1 {
+			t.Fatalf("TestAuth calls = %d, want 1", got)
+		}
+	})
+
+	t.Run("zero TTL disables caching", func(t *testing.T) {
+		client := &fakeAuthmasterClient{}
+		a, err := buildAuthenticator(client, 0)
+		if err != nil {
+			t.Fatalf("buildAuthenticator: %v", err)
+		}
+		for range 2 {
+			id, err := a.GetUserId(context.Background(), "Bearer tok-a")
+			if err != nil || id != 777 {
+				t.Fatalf("GetUserId = (%d, %v), want (777, nil)", id, err)
+			}
+		}
+		if got := client.calls.Load(); got != 2 {
+			t.Fatalf("TestAuth calls = %d, want 2", got)
+		}
+	})
+
+	t.Run("short TTL expires entries", func(t *testing.T) {
+		client := &fakeAuthmasterClient{}
+		a, err := buildAuthenticator(client, 20*time.Millisecond)
+		if err != nil {
+			t.Fatalf("buildAuthenticator: %v", err)
+		}
+		if _, err := a.GetUserId(context.Background(), "Bearer tok-short"); err != nil {
+			t.Fatalf("first GetUserId: %v", err)
+		}
+		time.Sleep(35 * time.Millisecond)
+		if _, err := a.GetUserId(context.Background(), "Bearer tok-short"); err != nil {
+			t.Fatalf("second GetUserId: %v", err)
+		}
+		if got := client.calls.Load(); got != 2 {
+			t.Fatalf("TestAuth calls = %d, want 2", got)
 		}
 	})
 }

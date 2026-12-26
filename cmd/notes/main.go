@@ -43,6 +43,7 @@ var (
 
 	authHostname         = flag.String("auth-hostname", "authmaster:50051", "The hostname for the auth server")
 	authConnectionSecure = flag.Bool("auth-conn-secure", false, "Set this flag if the connection to the auth host is through TLS")
+	authCacheTTL         = flag.Duration("auth-cache-ttl", auth.DefaultCacheTTL, "how long successful authmaster validations are cached; 0 disables caching")
 
 	// The operator token is a different kind of credential from a user's: it
 	// authorizes acting on the whole store, which is nobody's personal memory.
@@ -91,11 +92,26 @@ func main() {
 		log.Fatalf("waiting for postgres: %v", err)
 	}
 
+	if *authCacheTTL < 0 {
+		log.Fatalf("invalid --auth-cache-ttl %s: must be non-negative", *authCacheTTL)
+	}
+
 	if err := withConnection(*authHostname, *authConnectionSecure, func(ac authmaster.AuthmasterClient) error {
-		return serveApi(ctx, pool, auth.NewAuth(ac), operatorToken)
+		authenticator, err := buildAuthenticator(ac, *authCacheTTL)
+		if err != nil {
+			return err
+		}
+		return serveApi(ctx, pool, authenticator, operatorToken)
 	}); err != nil {
 		log.Fatalf("failed to connect to auth server: %v", err)
 	}
+}
+
+func buildAuthenticator(client authmaster.AuthmasterClient, ttl time.Duration) (*auth.Auth, error) {
+	if ttl < 0 {
+		return nil, fmt.Errorf("auth cache TTL must be non-negative, got %s", ttl)
+	}
+	return auth.NewAuthWithCache(client, ttl, auth.DefaultCacheMaxEntries), nil
 }
 
 func buildHandler(pool *store.Pool, authenticator httpx.Authenticator, snapshotter *snapshot.Snapshotter, operatorToken string) http.Handler {
