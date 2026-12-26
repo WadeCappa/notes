@@ -19,6 +19,7 @@ import (
 	"github.com/WadeCappa/notes/internal/auth"
 	"github.com/WadeCappa/notes/internal/httpx"
 	"github.com/WadeCappa/notes/internal/model"
+	"github.com/WadeCappa/notes/internal/notes"
 )
 
 type fakeNote struct {
@@ -451,15 +452,15 @@ func TestHTTPMethodsAndAuth(t *testing.T) {
 	backend := newFakeBackend()
 	mux := newTestMux(backend)
 
-	t.Run("GET returns 405 with Allow POST", func(t *testing.T) {
+	t.Run("GET returns 405 with Allow POST, DELETE", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/mcp", nil)
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
 		if rec.Code != http.StatusMethodNotAllowed {
 			t.Fatalf("status = %d, want 405", rec.Code)
 		}
-		if got := rec.Header().Get("Allow"); got != "POST" {
-			t.Fatalf("Allow header = %q, want %q", got, "POST")
+		if got := rec.Header().Get("Allow"); got != "POST, DELETE" {
+			t.Fatalf("Allow header = %q, want %q", got, "POST, DELETE")
 		}
 	})
 
@@ -1133,6 +1134,17 @@ func TestValidationAndProtocolErrors(t *testing.T) {
 			{"consolidate too many ids", "consolidate_note", map[string]any{"old_note_ids": tooManyConsolidate, "title": "t", "body": "b"}},
 			{"consolidate missing title", "consolidate_note", map[string]any{"old_note_ids": []int{1}, "body": "b"}},
 			{"consolidate missing body", "consolidate_note", map[string]any{"old_note_ids": []int{1}, "title": "t", "body": "   "}},
+			{"create_note title too long", "create_note", map[string]any{"title": strings.Repeat("a", notes.MaxTitleBytes+1)}},
+			{"create_note body too long", "create_note", map[string]any{"title": "t", "body": strings.Repeat("b", notes.MaxBodyBytes+1)}},
+			{"create_note too many tags", "create_note", map[string]any{"title": "t", "tags": make([]string, notes.MaxTags+1)}},
+			{"create_note tag too long", "create_note", map[string]any{"title": "t", "tags": []string{strings.Repeat("g", notes.MaxTagBytes+1)}}},
+			{"add_addendum content too long", "add_addendum", map[string]any{"note_id": 1, "content": strings.Repeat("c", notes.MaxAddendumBytes+1)}},
+			{"update_note_tags too many tags", "update_note_tags", map[string]any{"note_id": 1, "tags": make([]string, notes.MaxTags+1)}},
+			{"update_note_tags tag too long", "update_note_tags", map[string]any{"note_id": 1, "tags": []string{strings.Repeat("g", notes.MaxTagBytes+1)}}},
+			{"consolidate title too long", "consolidate_note", map[string]any{"old_note_ids": []int{1}, "title": strings.Repeat("a", notes.MaxTitleBytes+1), "body": "b"}},
+			{"consolidate body too long", "consolidate_note", map[string]any{"old_note_ids": []int{1}, "title": "t", "body": strings.Repeat("b", notes.MaxBodyBytes+1)}},
+			{"consolidate too many tags", "consolidate_note", map[string]any{"old_note_ids": []int{1}, "title": "t", "body": "b", "tags": make([]string, notes.MaxTags+1)}},
+			{"consolidate tag too long", "consolidate_note", map[string]any{"old_note_ids": []int{1}, "title": "t", "body": "b", "tags": []string{strings.Repeat("g", notes.MaxTagBytes+1)}}},
 			{"negative note_id", "get_note", map[string]any{"note_id": -5}},
 		}
 		for _, tc := range cases {
@@ -1182,7 +1194,32 @@ func TestValidationAndProtocolErrors(t *testing.T) {
 		if rpcErr != nil || tr.IsError || tr.Content[0].Text != "[]" {
 			t.Fatalf("nil search result = (%+v, %+v), want []", tr, rpcErr)
 		}
+
+		typedNil := typedNilSliceBackend{fakeBackend: newFakeBackend()}
+		tm := newTestMux(typedNil)
+		tr, rpcErr = callTool(t, tm, 1, "search_notes", map[string]any{})
+		if rpcErr != nil || tr.IsError || tr.Content[0].Text != "[]" {
+			t.Fatalf("typed nil search result = (%+v, %+v), want []", tr, rpcErr)
+		}
+		tr, rpcErr = callTool(t, tm, 1, "get_notes_batch", map[string]any{"note_ids": []int{1}})
+		if rpcErr != nil || tr.IsError || tr.Content[0].Text != "[]" {
+			t.Fatalf("typed nil batch result = (%+v, %+v), want []", tr, rpcErr)
+		}
 	})
+}
+
+type typedNilSliceBackend struct {
+	*fakeBackend
+}
+
+func (b typedNilSliceBackend) SearchNotes(context.Context, auth.UserId, SearchParams) (any, error) {
+	var results []fakeNote
+	return results, nil
+}
+
+func (b typedNilSliceBackend) GetNotesBatch(context.Context, auth.UserId, []model.NoteId) (any, error) {
+	var results []fakeNote
+	return results, nil
 }
 
 func TestBatchRequests(t *testing.T) {

@@ -97,7 +97,7 @@ func TestNormalizeBatchNoteIds(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := normalizeBatchNoteIds(tc.ids)
+			got, err := NormalizeBatchNoteIds(tc.ids)
 			if tc.wantStatus != 0 {
 				var apiErr *httpx.Error
 				if !errors.As(err, &apiErr) {

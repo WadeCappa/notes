@@ -17,6 +17,7 @@ import (
 	"github.com/WadeCappa/notes/internal/auth"
 	"github.com/WadeCappa/notes/internal/graph"
 	"github.com/WadeCappa/notes/internal/httpx"
+	"github.com/WadeCappa/notes/internal/mcp"
 	"github.com/WadeCappa/notes/internal/namespaces"
 	"github.com/WadeCappa/notes/internal/notes"
 	"github.com/WadeCappa/notes/internal/snapshot"
@@ -97,18 +98,18 @@ func main() {
 	}
 }
 
-func serveApi(ctx context.Context, pool *store.Pool, authenticator *auth.Auth, operatorToken string) error {
-	snapshotter := snapshot.NewSnapshotter(pool, *snapshotDir, *snapshotRetain)
-
-	// Everything under /v1 is scoped to the user authmaster resolves from the
-	// token. /healthz is left open so a load balancer or compose healthcheck
-	// doesn't need a credential.
+func buildHandler(pool *store.Pool, authenticator httpx.Authenticator, snapshotter *snapshot.Snapshotter, operatorToken string) http.Handler {
+	// Everything under /v1 and /mcp is scoped to the user authmaster resolves
+	// from the token. /healthz is left open so a load balancer or compose
+	// healthcheck doesn't need a credential.
 	api := http.NewServeMux()
 	namespaceData := namespaces.NewNamespaceData(pool)
 	noteData := notes.NewNoteData(pool)
+	edgeData := graph.NewEdgeData(pool)
 	namespaces.Routes(api, namespaceData)
 	notes.Routes(api, noteData, namespaceData)
-	graph.Routes(api, graph.NewEdgeData(pool), noteData)
+	graph.Routes(api, edgeData, noteData)
+	mcp.Routes(api, mcp.NewAdapter(noteData, namespaceData, edgeData))
 
 	root := http.NewServeMux()
 	root.HandleFunc("GET /healthz", health(pool))
@@ -125,9 +126,15 @@ func serveApi(ctx context.Context, pool *store.Pool, authenticator *auth.Auth, o
 		log.Printf("no operator token configured; the /v1/snapshots routes are disabled")
 	}
 
+	return httpx.LogRequests(httpx.Compress(root))
+}
+
+func serveApi(ctx context.Context, pool *store.Pool, authenticator *auth.Auth, operatorToken string) error {
+	snapshotter := snapshot.NewSnapshotter(pool, *snapshotDir, *snapshotRetain)
+
 	server := &http.Server{
 		Addr:              fmt.Sprintf(":%d", *port),
-		Handler:           httpx.LogRequests(root),
+		Handler:           buildHandler(pool, authenticator, snapshotter, operatorToken),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      60 * time.Second,
