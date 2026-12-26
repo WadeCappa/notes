@@ -79,13 +79,20 @@ create table notes (
 	-- be able to walk back.
 	archived_time timestamptz,
 	-- title outranks body outranks tags when ts_rank_cd scores a match.
+	-- Punctuation-split copies of title and body are indexed alongside the
+	-- originals so dotted/slashed/hyphenated identifiers (like
+	-- security.pki.certificates, home-assistant, or internal/notes/search.go)
+	-- match their individual English tokens instead of collapsing into single
+	-- host/file lexemes.
 	-- array_to_tsvector is used for tags rather than to_tsvector over a joined
 	-- string because it is the only immutable option, which a generated column
 	-- requires. It takes each element as a verbatim lexeme with no stemming or
 	-- case folding, so the service lowercases tags on write.
 	search        tsvector generated always as (
 	                  setweight(to_tsvector('english', title), 'A') ||
+	                  setweight(to_tsvector('english', regexp_replace(title, '[./:_-]+', ' ', 'g')), 'A') ||
 	                  setweight(to_tsvector('english', body), 'B') ||
+	                  setweight(to_tsvector('english', regexp_replace(body, '[./:_-]+', ' ', 'g')), 'B') ||
 	                  setweight(array_to_tsvector(tags), 'C')
 	              ) stored
 );
@@ -99,6 +106,9 @@ create index note_title_trgm on notes using gin (user_id, title gin_trgm_ops);
 create index note_by_namespace on notes (user_id, namespace_id, last_activity_time desc);
 -- browse with no namespace filter, which is the default read path
 create index note_by_user on notes (user_id, last_activity_time desc);
+-- partial indexes for the common non-archived browse paths
+create index if not exists note_active_by_user on notes (user_id, last_activity_time desc) where archived_time is null;
+create index if not exists note_active_by_namespace on notes (user_id, namespace_id, last_activity_time desc) where archived_time is null;
 
 -- Typed, directed edges between notes. relation values are defined by
 -- model.Relation in internal/model/relation.go; they are stored as smallint
@@ -137,7 +147,10 @@ create table note_addendums (
 	-- notes, because a correction nobody can find is worse than no correction.
 	-- A generated column cannot span tables, which is why this is here rather
 	-- than folded into notes.search.
-	search       tsvector generated always as (to_tsvector('english', content)) stored
+	search       tsvector generated always as (
+	                 to_tsvector('english', content) ||
+	                 to_tsvector('english', regexp_replace(content, '[./:_-]+', ' ', 'g'))
+	             ) stored
 );
 -- reading a note's thread in order
 create index addendum_by_note on note_addendums (note_id, created_time);

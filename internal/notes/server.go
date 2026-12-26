@@ -262,12 +262,14 @@ func (n *notesServer) restoreNote(w http.ResponseWriter, r *http.Request) {
 }
 
 type searchRequest struct {
-	Query           string   `json:"query"`
-	Namespaces      []string `json:"namespaces"`
-	Tags            []string `json:"tags"`
-	Depth           *int     `json:"depth"`
-	Limit           *int     `json:"limit"`
-	IncludeArchived bool     `json:"include_archived"`
+	Query             string   `json:"query"`
+	Namespaces        []string `json:"namespaces"`
+	ExcludeNamespaces []string `json:"exclude_namespaces"`
+	Tags              []string `json:"tags"`
+	Depth             *int     `json:"depth"`
+	Limit             *int     `json:"limit"`
+	IncludeArchived   bool     `json:"include_archived"`
+	View              string   `json:"view"`
 }
 
 type searchResponse struct {
@@ -282,6 +284,12 @@ func (n *notesServer) search(w http.ResponseWriter, r *http.Request) {
 	}
 	var request searchRequest
 	if err := httpx.DecodeJSON(r, &request); err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+
+	view, err := ParseSearchView(request.View)
+	if err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
@@ -305,19 +313,62 @@ func (n *notesServer) search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	namespaceIds, err := n.namespaces.ResolveNames(r.Context(), userId, request.Namespaces)
-	if err != nil {
-		httpx.Fail(w, r, err)
-		return
+	var namespaceIds []model.NamespaceId
+	var excludeNamespaceIds []model.NamespaceId
+	if len(request.Namespaces) > 0 || len(request.ExcludeNamespaces) > 0 {
+		all, err := n.namespaces.GetNamespaces(r.Context(), userId)
+		if err != nil {
+			httpx.Fail(w, r, err)
+			return
+		}
+		byName := make(map[string]model.NamespaceId, len(all))
+		for _, ns := range all {
+			byName[ns.Name] = ns.NamespaceId
+		}
+
+		if len(request.Namespaces) > 0 {
+			var missing []string
+			for _, name := range request.Namespaces {
+				id, ok := byName[name]
+				if !ok {
+					// The default namespace is created lazily on first write, so
+					// searching for it before writing anything should return []
+					// rather than an error.
+					if name == namespaces.DefaultName {
+						continue
+					}
+					missing = append(missing, name)
+					continue
+				}
+				namespaceIds = append(namespaceIds, id)
+			}
+			if len(missing) > 0 {
+				httpx.Fail(w, r, httpx.BadRequest("unknown namespace(s): %v", missing).
+					WithHint("namespaces must be created before use; POST /v1/namespaces {\"name\": %q} first, or GET /v1/namespaces to see what exists", missing[0]))
+				return
+			}
+			if len(namespaceIds) == 0 {
+				httpx.WriteJSON(w, http.StatusOK, searchResponse{Results: []SearchResult{}})
+				return
+			}
+		}
+
+		for _, name := range request.ExcludeNamespaces {
+			if id, ok := byName[name]; ok {
+				excludeNamespaceIds = append(excludeNamespaceIds, id)
+			}
+		}
 	}
 
 	results, err := n.db.Search(r.Context(), userId, SearchQuery{
-		Query:           strings.TrimSpace(request.Query),
-		NamespaceIds:    namespaceIds,
-		Tags:            request.Tags,
-		Depth:           depth,
-		Limit:           limit,
-		IncludeArchived: request.IncludeArchived,
+		Query:               strings.TrimSpace(request.Query),
+		NamespaceIds:        namespaceIds,
+		ExcludeNamespaceIds: excludeNamespaceIds,
+		Tags:                request.Tags,
+		Depth:               depth,
+		Limit:               limit,
+		IncludeArchived:     request.IncludeArchived,
+		View:                view,
 	})
 	if err != nil {
 		httpx.Fail(w, r, err)
