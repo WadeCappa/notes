@@ -43,29 +43,47 @@ func NewNamespaceData(pool *store.Pool) *NamespaceData {
 	}
 }
 
-func (n *NamespaceData) CreateNamespace(
+// CreateNamespaceRecord creates a namespace and returns its persisted record,
+// including the database-assigned created_time.
+func (n *NamespaceData) CreateNamespaceRecord(
 	ctx context.Context,
 	userId auth.UserId,
 	name string,
 	description string,
-) (newNamespaceId model.NamespaceId, err error) {
+) (Namespace, error) {
+	var ns Namespace
 	if err := n.pool.Call(ctx, func(conn *pgx.Conn) error {
 		if err := conn.QueryRow(
 			ctx,
-			`insert into namespaces (user_id, name, description) values ($1, $2, $3) returning namespace_id`,
+			`insert into namespaces (user_id, name, description) values ($1, $2, $3) returning namespace_id, created_time`,
 			userId, name, description,
-		).Scan(&newNamespaceId); err != nil {
+		).Scan(&ns.NamespaceId, &ns.CreatedTime); err != nil {
 			return fmt.Errorf("query and scan for namespace insert: %w", err)
 		}
 		return nil
 	}); err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == uniqueViolation {
-			return newNamespaceId, httpx.Conflict("namespace %q already exists", name)
+			return Namespace{}, httpx.Conflict("namespace %q already exists", name)
 		}
-		return newNamespaceId, fmt.Errorf("putting namespace into postgres: %w", err)
+		return Namespace{}, fmt.Errorf("putting namespace into postgres: %w", err)
 	}
-	return newNamespaceId, nil
+	ns.Name = name
+	ns.Description = description
+	return ns, nil
+}
+
+func (n *NamespaceData) CreateNamespace(
+	ctx context.Context,
+	userId auth.UserId,
+	name string,
+	description string,
+) (model.NamespaceId, error) {
+	ns, err := n.CreateNamespaceRecord(ctx, userId, name, description)
+	if err != nil {
+		return 0, err
+	}
+	return ns.NamespaceId, nil
 }
 
 // EnsureDefault returns the caller's own default namespace, creating it if this

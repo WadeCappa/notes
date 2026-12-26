@@ -9,11 +9,13 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"reflect"
 	"strings"
 
 	"github.com/WadeCappa/notes/internal/auth"
 	"github.com/WadeCappa/notes/internal/httpx"
 	"github.com/WadeCappa/notes/internal/model"
+	"github.com/WadeCappa/notes/internal/notes"
 )
 
 const (
@@ -61,6 +63,16 @@ func decodeToolArgs(raw json.RawMessage, dst any) error {
 		return badToolInput("invalid arguments: unexpected trailing data")
 	}
 	return nil
+}
+
+func nonNilSliceResult(v any) any {
+	if v == nil {
+		return []any{}
+	}
+	if rv := reflect.ValueOf(v); rv.Kind() == reflect.Slice && rv.IsNil() {
+		return []any{}
+	}
+	return v
 }
 
 func containsString(allowed []string, value string) bool {
@@ -465,10 +477,7 @@ func (s *server) toolSearchNotes(ctx context.Context, userId auth.UserId, rawArg
 	if err != nil {
 		return nil, err
 	}
-	if res == nil {
-		return []any{}, nil
-	}
-	return res, nil
+	return nonNilSliceResult(res), nil
 }
 
 func (s *server) toolGetNote(ctx context.Context, userId auth.UserId, rawArgs json.RawMessage) (any, error) {
@@ -506,10 +515,7 @@ func (s *server) toolGetNotesBatch(ctx context.Context, userId auth.UserId, rawA
 	if err != nil {
 		return nil, err
 	}
-	if res == nil {
-		return []any{}, nil
-	}
-	return res, nil
+	return nonNilSliceResult(res), nil
 }
 
 func (s *server) toolCreateNote(ctx context.Context, userId auth.UserId, rawArgs json.RawMessage) (any, error) {
@@ -523,10 +529,10 @@ func (s *server) toolCreateNote(ctx context.Context, userId auth.UserId, rawArgs
 	if err := decodeToolArgs(rawArgs, &args); err != nil {
 		return nil, err
 	}
-	title := strings.TrimSpace(args.Title)
-	if title == "" {
-		return nil, badToolInput("title is required\nhint: the title is what trigram search matches against, so make it the sentence you'd search for")
+	if err := notes.ValidateNoteFields(args.Title, args.Body, args.Tags); err != nil {
+		return nil, err
 	}
+	title := strings.TrimSpace(args.Title)
 	noteId, err := s.backend.CreateNote(ctx, userId, strings.TrimSpace(args.Namespace), title, args.Body, args.Tags, args.Source)
 	if err != nil {
 		return nil, err
@@ -545,8 +551,8 @@ func (s *server) toolAddAddendum(ctx context.Context, userId auth.UserId, rawArg
 	if args.NoteId == 0 {
 		return nil, badToolInput("note_id is required and must be a positive integer")
 	}
-	if strings.TrimSpace(args.Content) == "" {
-		return nil, badToolInput("content is required")
+	if err := notes.ValidateAddendumContent(args.Content); err != nil {
+		return nil, err
 	}
 	return s.backend.AddAddendum(ctx, userId, args.NoteId, args.Content)
 }
@@ -564,6 +570,9 @@ func (s *server) toolUpdateNoteTags(ctx context.Context, userId auth.UserId, raw
 	}
 	if args.Tags == nil {
 		return nil, badToolInput("tags is required (pass [] to clear tags)")
+	}
+	if err := notes.ValidateTags(*args.Tags); err != nil {
+		return nil, err
 	}
 	return s.backend.UpdateNoteTags(ctx, userId, args.NoteId, *args.Tags)
 }
@@ -712,10 +721,10 @@ func (s *server) toolConsolidateNote(ctx context.Context, userId auth.UserId, ra
 		seen[id] = struct{}{}
 		oldIds = append(oldIds, id)
 	}
-	title := strings.TrimSpace(args.Title)
-	if title == "" {
-		return nil, badToolInput("title is required")
+	if err := notes.ValidateNoteFields(args.Title, args.Body, args.Tags); err != nil {
+		return nil, err
 	}
+	title := strings.TrimSpace(args.Title)
 	if strings.TrimSpace(args.Body) == "" {
 		return nil, badToolInput("body is required")
 	}

@@ -34,7 +34,7 @@ func Routes(mux *http.ServeMux, backend Backend) {
 }
 
 func (s *server) handleMethodNotAllowed(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Allow", "POST")
+	w.Header().Set("Allow", "POST, DELETE")
 	httpx.WriteJSON(w, http.StatusMethodNotAllowed, map[string]string{
 		"error": "GET /mcp is not supported; this server does not open standalone SSE streams",
 		"hint":  "send JSON-RPC 2.0 requests to POST /mcp",

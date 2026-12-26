@@ -97,7 +97,7 @@ func TestNormalizeBatchNoteIds(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := normalizeBatchNoteIds(tc.ids)
+			got, err := NormalizeBatchNoteIds(tc.ids)
 			if tc.wantStatus != 0 {
 				var apiErr *httpx.Error
 				if !errors.As(err, &apiErr) {
@@ -231,13 +231,15 @@ func TestLiveBatchNotes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("store.Open failed: %v", err)
 	}
-	defer pool.Close()
+	t.Cleanup(pool.Close)
 
 	userA, userB := testUserPair(t)
 	t.Cleanup(func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cleanupCancel()
-		_, _ = pool.Raw().Exec(cleanupCtx, `delete from namespaces where user_id = any($1::bigint[])`, []auth.UserId{userA, userB})
+		if _, err := pool.Raw().Exec(cleanupCtx, `delete from namespaces where user_id = any($1::bigint[])`, []auth.UserId{userA, userB}); err != nil {
+			t.Errorf("cleaning up test namespaces: %v", err)
+		}
 	})
 
 	nsDB := namespaces.NewNamespaceData(pool)

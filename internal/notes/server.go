@@ -34,7 +34,8 @@ type createNoteRequest struct {
 	Source    string   `json:"source"`
 }
 
-func validateNoteFields(title string, body string, tags []string) error {
+// ValidateNoteFields enforces the shared note creation limits across REST and MCP.
+func ValidateNoteFields(title string, body string, tags []string) error {
 	if strings.TrimSpace(title) == "" {
 		return httpx.BadRequest("title is required").
 			WithHint("the title is what trigram search matches against, so make it the sentence you'd search for")
@@ -45,10 +46,11 @@ func validateNoteFields(title string, body string, tags []string) error {
 	if len(body) > MaxBodyBytes {
 		return httpx.BadRequest("body is %d bytes, limit is %d", len(body), MaxBodyBytes)
 	}
-	return validateTags(tags)
+	return ValidateTags(tags)
 }
 
-func validateTags(tags []string) error {
+// ValidateTags enforces the shared tag count and per-tag byte limits across REST and MCP.
+func ValidateTags(tags []string) error {
 	if len(tags) > MaxTags {
 		return httpx.BadRequest("%d tags given, limit is %d", len(tags), MaxTags)
 	}
@@ -56,6 +58,18 @@ func validateTags(tags []string) error {
 		if len(tag) > MaxTagBytes {
 			return httpx.BadRequest("tag %q is %d bytes, limit is %d", tag, len(tag), MaxTagBytes)
 		}
+	}
+	return nil
+}
+
+// ValidateAddendumContent enforces non-empty addendum text within MaxAddendumBytes.
+func ValidateAddendumContent(content string) error {
+	if strings.TrimSpace(content) == "" {
+		return httpx.BadRequest("content is required")
+	}
+	if len(content) > MaxAddendumBytes {
+		return httpx.BadRequest(
+			"content is %d bytes, limit is %d", len(content), MaxAddendumBytes)
 	}
 	return nil
 }
@@ -75,7 +89,7 @@ func (n *notesServer) createNote(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, err)
 		return
 	}
-	if err := validateNoteFields(request.Title, request.Body, request.Tags); err != nil {
+	if err := ValidateNoteFields(request.Title, request.Body, request.Tags); err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
@@ -156,7 +170,7 @@ func (n *notesServer) updateNote(w http.ResponseWriter, r *http.Request) {
 			WithHint("tags is the only mutable field; to correct a note's content POST to /v1/notes/%d/addendums", noteId))
 		return
 	}
-	if err := validateTags(*request.Tags); err != nil {
+	if err := ValidateTags(*request.Tags); err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
@@ -191,13 +205,8 @@ func (n *notesServer) addAddendum(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, err)
 		return
 	}
-	if strings.TrimSpace(request.Content) == "" {
-		httpx.Fail(w, r, httpx.BadRequest("content is required"))
-		return
-	}
-	if len(request.Content) > MaxAddendumBytes {
-		httpx.Fail(w, r, httpx.BadRequest(
-			"content is %d bytes, limit is %d", len(request.Content), MaxAddendumBytes))
+	if err := ValidateAddendumContent(request.Content); err != nil {
+		httpx.Fail(w, r, err)
 		return
 	}
 
@@ -314,51 +323,16 @@ func (n *notesServer) search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var namespaceIds []model.NamespaceId
-	var excludeNamespaceIds []model.NamespaceId
-	if len(request.Namespaces) > 0 || len(request.ExcludeNamespaces) > 0 {
-		all, err := n.namespaces.GetNamespaces(r.Context(), userId)
-		if err != nil {
-			httpx.Fail(w, r, err)
-			return
-		}
-		byName := make(map[string]model.NamespaceId, len(all))
-		for _, ns := range all {
-			byName[ns.Name] = ns.NamespaceId
-		}
-
-		if len(request.Namespaces) > 0 {
-			var missing []string
-			for _, name := range request.Namespaces {
-				id, ok := byName[name]
-				if !ok {
-					// The default namespace is created lazily on first write, so
-					// searching for it before writing anything should return []
-					// rather than an error.
-					if name == namespaces.DefaultName {
-						continue
-					}
-					missing = append(missing, name)
-					continue
-				}
-				namespaceIds = append(namespaceIds, id)
-			}
-			if len(missing) > 0 {
-				httpx.Fail(w, r, httpx.BadRequest("unknown namespace(s): %v", missing).
-					WithHint("namespaces must be created before use; POST /v1/namespaces {\"name\": %q} first, or GET /v1/namespaces to see what exists", missing[0]))
-				return
-			}
-			if len(namespaceIds) == 0 {
-				httpx.WriteJSON(w, http.StatusOK, searchResponse{Results: []SearchResult{}})
-				return
-			}
-		}
-
-		for _, name := range request.ExcludeNamespaces {
-			if id, ok := byName[name]; ok {
-				excludeNamespaceIds = append(excludeNamespaceIds, id)
-			}
-		}
+	namespaceIds, excludeNamespaceIds, emptyMatch, err := n.namespaces.ResolveFilterNames(
+		r.Context(), userId, request.Namespaces, request.ExcludeNamespaces,
+	)
+	if err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	if emptyMatch {
+		httpx.WriteJSON(w, http.StatusOK, searchResponse{Results: []SearchResult{}})
+		return
 	}
 
 	results, err := n.db.Search(r.Context(), userId, SearchQuery{

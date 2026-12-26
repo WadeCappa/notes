@@ -495,10 +495,12 @@ func createTestNamespace(t *testing.T, ctx context.Context, pool *store.Pool, us
 	t.Cleanup(func() {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = pool.Call(cleanupCtx, func(conn *pgx.Conn) error {
+		if err := pool.Call(cleanupCtx, func(conn *pgx.Conn) error {
 			_, err := conn.Exec(cleanupCtx, `delete from namespaces where namespace_id = $1 and user_id = $2`, nsId, userId)
 			return err
-		})
+		}); err != nil {
+			t.Errorf("cleaning up namespace %d for user %d: %v", nsId, userId, err)
+		}
 	})
 	return nsId
 }
@@ -516,7 +518,7 @@ func TestLivePostgresGraphCycleTenantAndViews(t *testing.T) {
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
-	defer pool.Close()
+	t.Cleanup(pool.Close)
 
 	if err := pool.Ping(ctx); err != nil {
 		t.Fatalf("pool.Ping: %v", err)

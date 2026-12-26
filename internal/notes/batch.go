@@ -19,7 +19,9 @@ type batchNotesResponse struct {
 	Notes []Note `json:"notes"`
 }
 
-func normalizeBatchNoteIds(ids []model.NoteId) ([]model.NoteId, error) {
+// NormalizeBatchNoteIds validates a batch note lookup request and deduplicates
+// IDs while preserving first-seen order.
+func NormalizeBatchNoteIds(ids []model.NoteId) ([]model.NoteId, error) {
 	if len(ids) == 0 {
 		return nil, httpx.BadRequest("note_ids is required").
 			WithHint("pass between 1 and %d note IDs in note_ids, e.g. {\"note_ids\": [101, 102]}", MaxBatchNotes)
@@ -58,7 +60,7 @@ func (n *notesServer) batchNotes(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, err)
 		return
 	}
-	uniqueIds, err := normalizeBatchNoteIds(request.NoteIds)
+	uniqueIds, err := NormalizeBatchNoteIds(request.NoteIds)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
