@@ -210,12 +210,38 @@ func RequireOperatorToken(token string, next http.Handler) http.Handler {
 
 type statusRecorder struct {
 	http.ResponseWriter
-	status int
+	status      int
+	wroteHeader bool
 }
 
 func (s *statusRecorder) WriteHeader(status int) {
-	s.status = status
+	if !s.wroteHeader && (status < 100 || status >= 200 || status == http.StatusSwitchingProtocols) {
+		s.status = status
+		s.wroteHeader = true
+	}
 	s.ResponseWriter.WriteHeader(status)
+}
+
+func (s *statusRecorder) Write(p []byte) (int, error) {
+	s.wroteHeader = true
+	return s.ResponseWriter.Write(p)
+}
+
+func (s *statusRecorder) Unwrap() http.ResponseWriter {
+	return s.ResponseWriter
+}
+
+func (s *statusRecorder) Flush() {
+	_ = s.FlushError()
+}
+
+func (s *statusRecorder) FlushError() error {
+	s.wroteHeader = true
+	err := http.NewResponseController(s.ResponseWriter).Flush()
+	if errors.Is(err, http.ErrNotSupported) {
+		return nil
+	}
+	return err
 }
 
 func LogRequests(next http.Handler) http.Handler {

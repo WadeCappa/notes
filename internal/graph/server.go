@@ -107,8 +107,14 @@ type graphResponse struct {
 	Edges []Edge       `json:"edges"`
 }
 
-// getGraph returns the neighborhood with full note content inlined, so that
-// reading a cluster of related notes is one request rather than one per node.
+type graphSummaryResponse struct {
+	Root  model.NoteId       `json:"root"`
+	Nodes []GraphSummaryNode `json:"nodes"`
+	Edges []Edge             `json:"edges"`
+}
+
+// getGraph returns the neighborhood with either full note content inlined
+// (view=full, the default) or lightweight node summaries (view=summary).
 func (g *graphServer) getGraph(w http.ResponseWriter, r *http.Request) {
 	userId, err := httpx.UserId(r)
 	if err != nil {
@@ -125,10 +131,39 @@ func (g *graphServer) getGraph(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, err)
 		return
 	}
+	view := r.URL.Query().Get("view")
+	if view == "" {
+		view = "full"
+	}
+	if view != "full" && view != "summary" {
+		httpx.Fail(w, r, httpx.BadRequest("invalid view %q", view).WithHint(`valid views are "full" and "summary"`))
+		return
+	}
 
 	nodes, edges, err := g.db.GetNeighborhood(r.Context(), userId, model.NoteId(noteId), depth)
 	if err != nil {
 		httpx.Fail(w, r, err)
+		return
+	}
+
+	if view == "summary" {
+		summaries, err := g.db.GetNodeSummaries(r.Context(), userId, nodes)
+		if err != nil {
+			httpx.Fail(w, r, err)
+			return
+		}
+		response := graphSummaryResponse{
+			Root:  model.NoteId(noteId),
+			Nodes: []GraphSummaryNode{},
+			Edges: []Edge{},
+		}
+		if summaries != nil {
+			response.Nodes = summaries
+		}
+		if edges != nil {
+			response.Edges = edges
+		}
+		httpx.WriteJSON(w, http.StatusOK, response)
 		return
 	}
 

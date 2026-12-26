@@ -1,17 +1,28 @@
 # Secrets & local environment
 .env
 .env.*
+*.env
 !.env.example
 *.token
 *.secret
 operator-token*
+*credentials*
+secrets/
+mcp_config.json
+.mcp.json
+compose.override.yaml
+compose.override.yml
 
 # Snapshots & backups
-/snapshots/
-notes-*.tar.gz
+snapshots/
+*.tar.gz
+*.tgz
+*.dump
+*.sql.gz
+*.bak
 
 # TLS certificates & private keys
-/certs/
+certs/
 *.pem
 *.key
 *.crt

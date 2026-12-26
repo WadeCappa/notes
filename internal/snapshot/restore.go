@@ -34,7 +34,7 @@ type Report struct {
 // With replace false it refuses to run unless the store is empty, so the common
 // mistake of restoring onto live data fails loudly instead of merging two
 // histories into one id space.
-func Restore(ctx context.Context, psqlUrl string, path string, replace bool) (Report, error) {
+func Restore(ctx context.Context, pool *store.Pool, path string, replace bool) (Report, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return Report{}, fmt.Errorf("opening snapshot: %w", err)
@@ -51,7 +51,7 @@ func Restore(ctx context.Context, psqlUrl string, path string, replace bool) (Re
 			manifest.SchemaVersion, SchemaVersion)
 	}
 
-	if err := store.Call(ctx, psqlUrl, func(conn *pgx.Conn) error {
+	if err := pool.Call(ctx, func(conn *pgx.Conn) error {
 		tx, err := conn.Begin(ctx)
 		if err != nil {
 			return fmt.Errorf("beginning restore transaction: %w", err)

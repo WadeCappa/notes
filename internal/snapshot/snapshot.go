@@ -111,16 +111,16 @@ type Info struct {
 }
 
 type Snapshotter struct {
-	psqlUrl string
-	dir     string
-	retain  int
+	pool   *store.Pool
+	dir    string
+	retain int
 }
 
-func NewSnapshotter(psqlUrl string, dir string, retain int) *Snapshotter {
+func NewSnapshotter(pool *store.Pool, dir string, retain int) *Snapshotter {
 	return &Snapshotter{
-		psqlUrl: psqlUrl,
-		dir:     dir,
-		retain:  retain,
+		pool:   pool,
+		dir:    dir,
+		retain: retain,
 	}
 }
 
@@ -379,7 +379,7 @@ func (s *Snapshotter) read(ctx context.Context) ([]namespaceRecord, []noteRecord
 	var edges []edgeRecord
 	var addendums []addendumRecord
 
-	if err := store.Call(ctx, s.psqlUrl, func(conn *pgx.Conn) error {
+	if err := s.pool.Call(ctx, func(conn *pgx.Conn) error {
 		// One repeatable-read transaction so the four tables can't be read
 		// from different points in time and produce an edge or addendum whose
 		// note is missing from the same archive.

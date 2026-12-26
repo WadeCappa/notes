@@ -17,6 +17,7 @@ type notesServer struct {
 func Routes(mux *http.ServeMux, db *NoteData, namespaceData *namespaces.NamespaceData) {
 	server := &notesServer{db: db, namespaces: namespaceData}
 	mux.HandleFunc("POST /v1/notes", server.createNote)
+	mux.HandleFunc("POST /v1/notes/batch", server.batchNotes)
 	mux.HandleFunc("GET /v1/notes/{id}", server.getNote)
 	mux.HandleFunc("PATCH /v1/notes/{id}", server.updateNote)
 	mux.HandleFunc("DELETE /v1/notes/{id}", server.deleteNote)
@@ -33,7 +34,8 @@ type createNoteRequest struct {
 	Source    string   `json:"source"`
 }
 
-func validateNoteFields(title string, body string, tags []string) error {
+// ValidateNoteFields enforces the shared note creation limits across REST and MCP.
+func ValidateNoteFields(title string, body string, tags []string) error {
 	if strings.TrimSpace(title) == "" {
 		return httpx.BadRequest("title is required").
 			WithHint("the title is what trigram search matches against, so make it the sentence you'd search for")
@@ -44,10 +46,11 @@ func validateNoteFields(title string, body string, tags []string) error {
 	if len(body) > MaxBodyBytes {
 		return httpx.BadRequest("body is %d bytes, limit is %d", len(body), MaxBodyBytes)
 	}
-	return validateTags(tags)
+	return ValidateTags(tags)
 }
 
-func validateTags(tags []string) error {
+// ValidateTags enforces the shared tag count and per-tag byte limits across REST and MCP.
+func ValidateTags(tags []string) error {
 	if len(tags) > MaxTags {
 		return httpx.BadRequest("%d tags given, limit is %d", len(tags), MaxTags)
 	}
@@ -55,6 +58,18 @@ func validateTags(tags []string) error {
 		if len(tag) > MaxTagBytes {
 			return httpx.BadRequest("tag %q is %d bytes, limit is %d", tag, len(tag), MaxTagBytes)
 		}
+	}
+	return nil
+}
+
+// ValidateAddendumContent enforces non-empty addendum text within MaxAddendumBytes.
+func ValidateAddendumContent(content string) error {
+	if strings.TrimSpace(content) == "" {
+		return httpx.BadRequest("content is required")
+	}
+	if len(content) > MaxAddendumBytes {
+		return httpx.BadRequest(
+			"content is %d bytes, limit is %d", len(content), MaxAddendumBytes)
 	}
 	return nil
 }
@@ -74,7 +89,7 @@ func (n *notesServer) createNote(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, err)
 		return
 	}
-	if err := validateNoteFields(request.Title, request.Body, request.Tags); err != nil {
+	if err := ValidateNoteFields(request.Title, request.Body, request.Tags); err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
@@ -155,7 +170,7 @@ func (n *notesServer) updateNote(w http.ResponseWriter, r *http.Request) {
 			WithHint("tags is the only mutable field; to correct a note's content POST to /v1/notes/%d/addendums", noteId))
 		return
 	}
-	if err := validateTags(*request.Tags); err != nil {
+	if err := ValidateTags(*request.Tags); err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
@@ -190,13 +205,8 @@ func (n *notesServer) addAddendum(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, err)
 		return
 	}
-	if strings.TrimSpace(request.Content) == "" {
-		httpx.Fail(w, r, httpx.BadRequest("content is required"))
-		return
-	}
-	if len(request.Content) > MaxAddendumBytes {
-		httpx.Fail(w, r, httpx.BadRequest(
-			"content is %d bytes, limit is %d", len(request.Content), MaxAddendumBytes))
+	if err := ValidateAddendumContent(request.Content); err != nil {
+		httpx.Fail(w, r, err)
 		return
 	}
 
@@ -262,12 +272,14 @@ func (n *notesServer) restoreNote(w http.ResponseWriter, r *http.Request) {
 }
 
 type searchRequest struct {
-	Query           string   `json:"query"`
-	Namespaces      []string `json:"namespaces"`
-	Tags            []string `json:"tags"`
-	Depth           *int     `json:"depth"`
-	Limit           *int     `json:"limit"`
-	IncludeArchived bool     `json:"include_archived"`
+	Query             string   `json:"query"`
+	Namespaces        []string `json:"namespaces"`
+	ExcludeNamespaces []string `json:"exclude_namespaces"`
+	Tags              []string `json:"tags"`
+	Depth             *int     `json:"depth"`
+	Limit             *int     `json:"limit"`
+	IncludeArchived   bool     `json:"include_archived"`
+	View              string   `json:"view"`
 }
 
 type searchResponse struct {
@@ -282,6 +294,12 @@ func (n *notesServer) search(w http.ResponseWriter, r *http.Request) {
 	}
 	var request searchRequest
 	if err := httpx.DecodeJSON(r, &request); err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+
+	view, err := ParseSearchView(request.View)
+	if err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
@@ -305,19 +323,27 @@ func (n *notesServer) search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	namespaceIds, err := n.namespaces.ResolveNames(r.Context(), userId, request.Namespaces)
+	namespaceIds, excludeNamespaceIds, emptyMatch, err := n.namespaces.ResolveFilterNames(
+		r.Context(), userId, request.Namespaces, request.ExcludeNamespaces,
+	)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
+	if emptyMatch {
+		httpx.WriteJSON(w, http.StatusOK, searchResponse{Results: []SearchResult{}})
+		return
+	}
 
 	results, err := n.db.Search(r.Context(), userId, SearchQuery{
-		Query:           strings.TrimSpace(request.Query),
-		NamespaceIds:    namespaceIds,
-		Tags:            request.Tags,
-		Depth:           depth,
-		Limit:           limit,
-		IncludeArchived: request.IncludeArchived,
+		Query:               strings.TrimSpace(request.Query),
+		NamespaceIds:        namespaceIds,
+		ExcludeNamespaceIds: excludeNamespaceIds,
+		Tags:                request.Tags,
+		Depth:               depth,
+		Limit:               limit,
+		IncludeArchived:     request.IncludeArchived,
+		View:                view,
 	})
 	if err != nil {
 		httpx.Fail(w, r, err)

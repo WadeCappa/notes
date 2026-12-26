@@ -17,22 +17,21 @@ import (
 	"github.com/WadeCappa/notes/internal/auth"
 	"github.com/WadeCappa/notes/internal/graph"
 	"github.com/WadeCappa/notes/internal/httpx"
+	"github.com/WadeCappa/notes/internal/mcp"
 	"github.com/WadeCappa/notes/internal/namespaces"
 	"github.com/WadeCappa/notes/internal/notes"
 	"github.com/WadeCappa/notes/internal/snapshot"
 	"github.com/WadeCappa/notes/internal/store"
-	"github.com/jackc/pgx/v5"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 )
 
 const (
-	TESTING_DEFAULT_POSTGRES_URL = "postgres://postgres:pass@postgres:5432/notes_db"
-	POSTGRES_URL_ENV             = "NOTES_POSTGRES_URL"
-	OPERATOR_TOKEN_ENV           = "NOTES_OPERATOR_TOKEN"
-	STARTUP_DB_TIMEOUT           = 60 * time.Second
-	SHUTDOWN_TIMEOUT             = 10 * time.Second
+	POSTGRES_URL_ENV   = "NOTES_POSTGRES_URL"
+	OPERATOR_TOKEN_ENV = "NOTES_OPERATOR_TOKEN"
+	STARTUP_DB_TIMEOUT = 60 * time.Second
+	SHUTDOWN_TIMEOUT   = 10 * time.Second
 )
 
 var (
@@ -43,6 +42,7 @@ var (
 
 	authHostname         = flag.String("auth-hostname", "authmaster:50051", "The hostname for the auth server")
 	authConnectionSecure = flag.Bool("auth-conn-secure", false, "Set this flag if the connection to the auth host is through TLS")
+	authCacheTTL         = flag.Duration("auth-cache-ttl", auth.DefaultCacheTTL, "how long successful authmaster validations are cached; 0 disables caching")
 
 	// The operator token is a different kind of credential from a user's: it
 	// authorizes acting on the whole store, which is nobody's personal memory.
@@ -64,13 +64,23 @@ func main() {
 	log.SetFlags(log.LstdFlags | log.LUTC)
 
 	// Resolved into the flag so every call site below keeps reading one value.
-	*postgresUrl = resolvePostgresUrl()
+	resolvedURL, err := resolvePostgresUrl()
+	if err != nil {
+		log.Fatalf("resolving postgres url: %v", err)
+	}
+	*postgresUrl = resolvedURL
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	pool, err := store.Open(ctx, *postgresUrl)
+	if err != nil {
+		log.Fatalf("opening postgres pool: %v", err)
+	}
+	defer pool.Close()
+
 	if *restorePath != "" {
-		if err := runRestore(ctx); err != nil {
+		if err := runRestore(ctx, pool); err != nil {
 			log.Fatalf("restore failed: %v", err)
 		}
 		return
@@ -81,32 +91,47 @@ func main() {
 		log.Fatalf("resolving operator token: %v", err)
 	}
 
-	if err := waitForPostgres(ctx); err != nil {
+	if err := waitForPostgres(ctx, pool); err != nil {
 		log.Fatalf("waiting for postgres: %v", err)
 	}
 
+	if *authCacheTTL < 0 {
+		log.Fatalf("invalid --auth-cache-ttl %s: must be non-negative", *authCacheTTL)
+	}
+
 	if err := withConnection(*authHostname, *authConnectionSecure, func(ac authmaster.AuthmasterClient) error {
-		return serveApi(ctx, auth.NewAuth(ac), operatorToken)
+		authenticator, err := buildAuthenticator(ac, *authCacheTTL)
+		if err != nil {
+			return err
+		}
+		return serveApi(ctx, pool, authenticator, operatorToken)
 	}); err != nil {
 		log.Fatalf("failed to connect to auth server: %v", err)
 	}
 }
 
-func serveApi(ctx context.Context, authenticator *auth.Auth, operatorToken string) error {
-	snapshotter := snapshot.NewSnapshotter(*postgresUrl, *snapshotDir, *snapshotRetain)
+func buildAuthenticator(client authmaster.AuthmasterClient, ttl time.Duration) (*auth.Auth, error) {
+	if ttl < 0 {
+		return nil, fmt.Errorf("auth cache TTL must be non-negative, got %s", ttl)
+	}
+	return auth.NewAuthWithCache(client, ttl, auth.DefaultCacheMaxEntries), nil
+}
 
-	// Everything under /v1 is scoped to the user authmaster resolves from the
-	// token. /healthz is left open so a load balancer or compose healthcheck
-	// doesn't need a credential.
+func buildHandler(pool *store.Pool, authenticator httpx.Authenticator, snapshotter *snapshot.Snapshotter, operatorToken string) http.Handler {
+	// Everything under /v1 and /mcp is scoped to the user authmaster resolves
+	// from the token. /healthz is left open so a load balancer or compose
+	// healthcheck doesn't need a credential.
 	api := http.NewServeMux()
-	namespaceData := namespaces.NewNamespaceData(*postgresUrl)
-	noteData := notes.NewNoteData(*postgresUrl)
+	namespaceData := namespaces.NewNamespaceData(pool)
+	noteData := notes.NewNoteData(pool)
+	edgeData := graph.NewEdgeData(pool)
 	namespaces.Routes(api, namespaceData)
 	notes.Routes(api, noteData, namespaceData)
-	graph.Routes(api, graph.NewEdgeData(*postgresUrl), noteData)
+	graph.Routes(api, edgeData, noteData)
+	mcp.Routes(api, mcp.NewAdapter(noteData, namespaceData, edgeData))
 
 	root := http.NewServeMux()
-	root.HandleFunc("GET /healthz", health)
+	root.HandleFunc("GET /healthz", health(pool))
 	root.Handle("/", httpx.RequireUser(authenticator, api))
 
 	// Snapshots cover every tenant at once, so they hang off the operator
@@ -120,9 +145,15 @@ func serveApi(ctx context.Context, authenticator *auth.Auth, operatorToken strin
 		log.Printf("no operator token configured; the /v1/snapshots routes are disabled")
 	}
 
+	return httpx.LogRequests(httpx.Compress(root))
+}
+
+func serveApi(ctx context.Context, pool *store.Pool, authenticator *auth.Auth, operatorToken string) error {
+	snapshotter := snapshot.NewSnapshotter(pool, *snapshotDir, *snapshotRetain)
+
 	server := &http.Server{
 		Addr:              fmt.Sprintf(":%d", *port),
-		Handler:           httpx.LogRequests(root),
+		Handler:           buildHandler(pool, authenticator, snapshotter, operatorToken),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      60 * time.Second,
@@ -185,8 +216,8 @@ func serve(server *http.Server) error {
 	if *tlsCertFile != "" || *tlsKeyFile != "" {
 		return fmt.Errorf("--tls-cert-file and --tls-key-file must be given together")
 	}
-	// Plain HTTP is the right default behind a terminating proxy or a
-	// WireGuard-only interface; TLS here is for talking straight to the service.
+	// Plain HTTP is the right default behind a terminating proxy or on a
+	// trusted private network; TLS here is for talking straight to the service.
 	log.Printf("serving plain HTTP; expose this only on a trusted network")
 	if err := server.ListenAndServe(); err != http.ErrServerClosed {
 		return err
@@ -194,22 +225,20 @@ func serve(server *http.Server) error {
 	return nil
 }
 
-// resolvePostgresUrl prefers an explicit flag, then the environment, then the
-// bundled-stack default.
+// resolvePostgresUrl prefers an explicit flag, then the environment.
 //
 // The environment matters more than it looks here: `docker compose run notes
 // --restore ...` REPLACES the command list from compose.yaml, so a URL passed
 // there as a flag silently disappears for exactly the one-shot invocations that
-// need it most, and the service then tries the default host instead. An env var
-// survives that.
-func resolvePostgresUrl() string {
-	if *postgresUrl != "" {
-		return *postgresUrl
+// need it most. An env var survives that.
+func resolvePostgresUrl() (string, error) {
+	if url := strings.TrimSpace(*postgresUrl); url != "" {
+		return url, nil
 	}
 	if url := strings.TrimSpace(os.Getenv(POSTGRES_URL_ENV)); url != "" {
-		return url
+		return url, nil
 	}
-	return TESTING_DEFAULT_POSTGRES_URL
+	return "", fmt.Errorf("postgres URL is required; set --postgresUrl or $%s", POSTGRES_URL_ENV)
 }
 
 // resolveOperatorToken prefers the environment so the token need never be
@@ -236,12 +265,10 @@ func resolveOperatorToken() (string, error) {
 
 // waitForPostgres blocks until the database answers, so that starting
 // alongside its own Postgres doesn't need an external wait-for script.
-func waitForPostgres(ctx context.Context) error {
+func waitForPostgres(ctx context.Context, pool *store.Pool) error {
 	deadline := time.Now().Add(STARTUP_DB_TIMEOUT)
 	for attempt := 1; ; attempt++ {
-		err := store.Call(ctx, *postgresUrl, func(conn *pgx.Conn) error {
-			return conn.Ping(ctx)
-		})
+		err := pool.Ping(ctx)
 		if err == nil {
 			return nil
 		}
@@ -260,22 +287,22 @@ func waitForPostgres(ctx context.Context) error {
 	}
 }
 
-func health(w http.ResponseWriter, r *http.Request) {
-	if err := store.Call(r.Context(), *postgresUrl, func(conn *pgx.Conn) error {
-		return conn.Ping(r.Context())
-	}); err != nil {
-		log.Printf("health check: %v", err)
-		httpx.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "postgres unreachable"})
-		return
+func health(pool *store.Pool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if err := pool.Ping(r.Context()); err != nil {
+			log.Printf("health check: %v", err)
+			httpx.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "postgres unreachable"})
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-func runRestore(ctx context.Context) error {
-	if err := waitForPostgres(ctx); err != nil {
+func runRestore(ctx context.Context, pool *store.Pool) error {
+	if err := waitForPostgres(ctx, pool); err != nil {
 		return err
 	}
-	report, err := snapshot.Restore(ctx, *postgresUrl, *restorePath, *restoreReplace)
+	report, err := snapshot.Restore(ctx, pool, *restorePath, *restoreReplace)
 	if err != nil {
 		return err
 	}

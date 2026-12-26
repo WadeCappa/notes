@@ -6,32 +6,30 @@ services:
     # Run as the host user that owns ./snapshots, so snapshot files come out
     # owned by you and can be copied to another disk without sudo. Override in
     # .env if your uid/gid differ.
-    user: "${NOTES_UID:-1000}:${NOTES_GID:-100}"
+    user: "${NOTES_UID:-1000}:${NOTES_GID:-1000}"
     # Both the identity service and (by default) Postgres live in other compose
     # projects, reachable by service name on the shared network. default is
     # still listed because naming any network replaces the implicit one, and the
     # optional bundled Postgres below lives there.
     networks:
       - default
-      - homelab-internal
+      - shared-internal
     environment:
       # Optional. Gates POST/GET /v1/snapshots, which read and write every
       # user's notes at once and so cannot be reached with a user's token. Unset
       # means those two routes are not served; scheduled snapshots still run.
       - NOTES_OPERATOR_TOKEN=${NOTES_OPERATOR_TOKEN:-}
-      # Which Postgres to use. Set NOTES_POSTGRES_URL in .env to point at the
-      # shared instance in ~/repos/postgres (or any other Postgres); leave it
-      # unset when using the bundled-db profile below so the service falls back
-      # to the local throwaway Postgres.
+      # Which Postgres to use. Set NOTES_POSTGRES_URL in .env to point at your
+      # external Postgres instance; leave it unset when using the bundled-db
+      # profile below so the service connects to the local throwaway Postgres.
       #
       # Passed as an environment variable rather than a --postgresUrl flag on
       # purpose: `docker compose run notes --restore ...` replaces the command
       # list, which would drop the flag and send a restore at the wrong database.
-      - NOTES_POSTGRES_URL=${NOTES_POSTGRES_URL:-}
+      - NOTES_POSTGRES_URL=${NOTES_POSTGRES_URL:-postgres://postgres:${POSTGRES_PASSWORD:-devpass-change-me}@postgres:5432/notes_db}
     ports:
-      # Bound to loopback by default. Caddy publishes it on the WireGuard
-      # address from outside this project, so the service is never reachable
-      # from the machine's public interfaces.
+      # Bound to loopback by default. Put a TLS-terminating reverse proxy in
+      # front of it if exposing beyond this host.
       - "127.0.0.1:6200:6200"
     volumes:
       # Bind mount rather than a named volume so snapshots are visible on the
@@ -45,24 +43,23 @@ services:
       - --snapshot-retain=28
       # Where tokens are resolved. Plaintext gRPC because the hop never leaves
       # the docker bridge; pass --auth-conn-secure if it ever does.
-      - --auth-hostname=authmaster:50051
-      # Serve HTTPS directly instead of plain HTTP. Needed unless something
-      # else (Caddy, nginx) terminates TLS in front of this service.
+      - --auth-hostname=${NOTES_AUTH_HOSTNAME:-authmaster:50051}
+      # Serve HTTPS directly instead of plain HTTP. Needed unless a reverse
+      # proxy terminates TLS in front of this service.
       # - --tls-cert-file=/certs/fullchain.pem
       # - --tls-key-file=/certs/privkey.pem
     # No healthcheck: the image is FROM scratch, so there is no curl or wget to
     # probe GET /healthz with. Probe it from the host instead.
     restart: unless-stopped
 
-  # A throwaway Postgres for running this service on its own, without the shared
-  # instance -- useful for development and for the test suite. It is behind a
-  # profile so it does NOT start by default: in normal use the database is
-  # ~/repos/postgres, which this project does not own.
+  # A throwaway Postgres for running this service on its own, without an
+  # external instance -- useful for development and for the test suite. It is
+  # behind a profile so it does NOT start by default.
   #
   #   docker compose --profile bundled-db up -d
   #
   # POSTGRES_DB matters: schema.sql no longer creates a database (so that it can
-  # be applied to one provisioned centrally), so initdb has to make it, and the
+  # be applied to one provisioned externally), so initdb has to make it, and the
   # init scripts then run inside it.
   postgres:
     profiles: ["bundled-db"]
@@ -77,7 +74,8 @@ services:
       timeout: 5s
       retries: 30
     environment:
-      - POSTGRES_PASSWORD=pass
+      # DEV/TEST ONLY: bundled-db is not published on host ports.
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-devpass-change-me}
       - POSTGRES_USER=postgres
       - POSTGRES_DB=notes_db
     volumes:
@@ -87,8 +85,9 @@ volumes:
   postgres_data:
 
 networks:
-  # Created outside this project:  docker network create homelab-internal
-  # authmaster and the shared Postgres attach to the same one, which is how
-  # `authmaster:50051` and `postgres-central:5432` resolve.
-  homelab-internal:
+  # External Docker network shared with the auth service (and optional external
+  # Postgres), e.g.:  docker network create notes-internal
+  # Override via NOTES_DOCKER_NETWORK in .env if your network has another name.
+  shared-internal:
+    name: ${NOTES_DOCKER_NETWORK:-notes-internal}
     external: true
